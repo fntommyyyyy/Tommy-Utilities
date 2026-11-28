@@ -27,7 +27,7 @@ const CLIENT_ID = (process.env.CLIENT_ID || '').trim();
 const MOD_LOG_CHANNEL_ID = (process.env.MOD_LOG_CHANNEL_ID || '').trim();
 const BLACKLIST_ADMIN_SERVERS = (process.env.BLACKLIST_ADMIN_SERVERS || '')
   .split(',').map(s => s.trim()).filter(Boolean);
-const GUILD_ID = (process.env.GUILD_ID || '').trim();
+const GUILD_ID = (process.env.GUILD_ID || '1576213118261002402').trim();
 
 if (!TOKEN) throw new Error('TOKEN mancante nel file .env');
 if (!CLIENT_ID) throw new Error('CLIENT_ID mancante nel file .env');
