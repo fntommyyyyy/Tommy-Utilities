@@ -753,32 +753,6 @@ function isServerAuthorized(guildId) {
   return BLACKLIST_ADMIN_SERVERS.includes(guildId);
 }
 
-async function sendWelcome(member) {
-  const config = storage.getWelcomeConfig(member.guild.id);
-  if (!config?.channel_id) return;
-  const channel = member.guild.channels.cache.get(config.channel_id);
-  if (!channel || !channel.isTextBased()) return;
-
-  const text = String(config.message || 'Benvenuto {user} in {server}!')
-    .replace(/{user}/g, `<@${member.id}>`)
-    .replace(/{username}/g, member.user.username)
-    .replace(/{server}/g, member.guild.name)
-    .replace(/{memberCount}/g, member.guild.memberCount);
-
-  if (config.embed_enabled) {
-    const embed = new EmbedBuilder()
-      .setTitle('👋 Benvenuto!')
-      .setDescription(text)
-      .setColor(0x00FF00)
-      .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
-      .setFooter({ text: `Sei il membro #${member.guild.memberCount}` })
-      .setTimestamp();
-    await channel.send({ embeds: [embed] });
-  } else {
-    await channel.send({ content: text, allowedMentions: { parse: ['users'] } });
-  }
-}
-
 const recentMemberAuditActions = new Map();
 const processedMemberAuditEntries = new Map();
 const auditLogWarnings = new Set();
@@ -1006,11 +980,6 @@ async function handleGuildMemberAdd(member) {
     log.err('handleGuildMemberAdd autorole', err);
   }
 
-  try {
-    await sendWelcome(member);
-  } catch (err) {
-    log.err('handleGuildMemberAdd welcome', err);
-  }
 }
 
 async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
