@@ -1216,10 +1216,57 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
         ORDER BY total_actions DESC, moderator COLLATE NOCASE
         LIMIT 100
       `).all(...params);
+      const staffByModerator = new Map();
+      for (const row of staff) {
+        const moderator = String(row.staff || '');
+        const discordId = moderator.match(/\b\d{17,20}\b/)?.[0] || null;
+        const key = discordId ? `discord:${discordId}` : `name:${moderator}`;
+        let member = staffByModerator.get(key);
+        if (!member) {
+          member = { discordId, rawName: moderator };
+          for (const field of ['tickets_claimed', 'tickets_closed', 'tickets_opened', 'bans_issued', 'kicks', 'role_changes', 'messages_cleared', 'other_actions', 'total_actions']) {
+            member[field] = 0;
+          }
+          staffByModerator.set(key, member);
+        }
+        for (const field of ['tickets_claimed', 'tickets_closed', 'tickets_opened', 'bans_issued', 'kicks', 'role_changes', 'messages_cleared', 'other_actions', 'total_actions']) {
+          member[field] += Number(row[field] || 0);
+        }
+      }
+      const staffRows = [...staffByModerator.values()];
+      const staffProfiles = new Array(staffRows.length);
+      let nextProfileIndex = 0;
+      await Promise.all(Array.from({ length: Math.min(5, staffRows.length) }, async () => {
+        while (nextProfileIndex < staffRows.length) {
+          const index = nextProfileIndex++;
+          const member = staffRows[index];
+          let discordUser = member.discordId ? client.users.cache.get(member.discordId) : null;
+          if (member.discordId && !discordUser) {
+            try {
+              discordUser = await client.users.fetch(member.discordId);
+            } catch (error) {
+              log.err('api/staff-activity user profile', error);
+            }
+          }
+          const fallbackName = member.rawName
+            .replace(/<@!?\d{17,20}>/g, '')
+            .replace(/\s*\(\s*`?\d{17,20}`?\s*\)/g, '')
+            .replace(/\s*\[\s*dashboard\s*\]\s*$/i, '')
+            .trim();
+          const defaultAvatar = member.discordId
+            ? `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(member.discordId) >> 22n) % 6n)}.png`
+            : null;
+          staffProfiles[index] = {
+            staff_name: discordUser ? (discordUser.globalName || discordUser.username) : (fallbackName || 'Utente Discord'),
+            avatar_url: discordUser ? discordUser.displayAvatarURL({ size: 64 }) : defaultAvatar,
+            ...Object.fromEntries(['tickets_claimed', 'tickets_closed', 'tickets_opened', 'bans_issued', 'kicks', 'role_changes', 'messages_cleared', 'other_actions', 'total_actions'].map(field => [field, member[field]]))
+          };
+        }
+      }));
       res.json({
         range,
         totals: Object.fromEntries(Object.entries(totals || {}).map(([key, value]) => [key, Number(value || 0)])),
-        staff: staff.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, key === 'staff' ? value : Number(value || 0)])))
+        staff: staffProfiles
       });
     } catch (e) { apiError(res, e, 'Impossibile caricare le attività staff'); }
   });
@@ -4306,7 +4353,7 @@ function renderStaffActivityContent(security = {}) {
     .staff-activity-table tbody tr:hover td { background:rgba(211,169,79,.04); }
     .staff-activity-table td:first-child { min-width:138px; }
     .staff-person { display:flex; align-items:center; gap:9px; }
-    .staff-avatar { display:grid; width:24px; height:24px; flex:0 0 24px; place-items:center; border:1px solid rgba(190,164,111,.2); border-radius:50%; background:#262522; color:#e0c779; font-size:10px; font-weight:750; }
+    .staff-avatar { display:block; width:28px; height:28px; flex:0 0 28px; border:1px solid rgba(190,164,111,.2); border-radius:50%; background:#262522; object-fit:cover; }
     .staff-empty { padding:25px 10px; color:#92908a; text-align:center; }
     .staff-error { margin:10px 0 0; color:#f17886; font-size:12px; }
     .staff-values-card { position:sticky; top:92px; margin:0; padding:18px; }
@@ -4368,9 +4415,9 @@ function renderStaffActivityContent(security = {}) {
         if (!response.ok) throw new Error(data.error || window.__dashboardT('staff.error'));
         if (!Array.isArray(data.staff) || !data.totals) throw new Error(window.__dashboardT('staff.error'));
         body.innerHTML = data.staff.length ? data.staff.map(member => {
-          const staffName = String(member.staff || 'N/D');
-          return '<tr><td><span class="staff-person"><span class="staff-avatar" aria-hidden="true">' +
-            escapeActivity(staffName.trim().charAt(0).toUpperCase() || '?') + '</span><span>' + escapeActivity(staffName) + '</span></span></td>' +
+          const staffName = String(member.staff_name || 'Utente Discord');
+          const avatar = member.avatar_url ? '<img class="staff-avatar" src="' + escapeActivity(member.avatar_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '';
+          return '<tr><td><span class="staff-person">' + avatar + '<span>' + escapeActivity(staffName) + '</span></span></td>' +
             columns.map(([field]) => '<td>' + formatCount(member[field]) + '</td>').join('') + '</tr>';
         }).join('') : '<tr><td colspan="10" class="staff-empty">' + escapeActivity(window.__dashboardT('staff.empty')) + '</td></tr>';
         columns.forEach(([field, elementId]) => {
