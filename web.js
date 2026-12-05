@@ -22,9 +22,6 @@ const rateLimit = require('express-rate-limit');
 const { doubleCsrf } = require('csrf-csrf');
 const { z } = require('zod');
 
-// IMPORT LOBBY
-const { mountLobbies, renderLobbiesContent } = require('./lobbies');
-
 function createWebServer({ storage, client, log, botStartTime, buildTranscriptHtml, modLog: modLogFn, executeDashboardCommand }) {
   const app = express();
   const PORT = parseInt(process.env.PORT) || 3000;
@@ -49,7 +46,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   const DASHBOARD_ROLES = ['Senior Admin'];
   const DASHBOARD_FEATURES = [
     'overview', 'moderation', 'global_blacklist', 'tickets', 'settings',
-    'analytics', 'communications', 'lobbies', 'audit'
+    'analytics', 'communications', 'audit'
   ];
 
   const AUTH_CACHE_TTL = 60 * 1000;
@@ -146,7 +143,6 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       ['settings', '/config'],
       ['analytics', '/charts'],
       ['communications', '/messages'],
-      ['lobbies', '/lobbies'],
       ['audit', '/access-logs'],
       ['global_blacklist', '/dashboard']
     ];
@@ -601,7 +597,6 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       ['settings', ['/commands', '/config', '/api/commands', '/api/config', '/api/welcome']],
       ['analytics', ['/charts', '/top', '/api/charts', '/api/top']],
       ['communications', ['/messages', '/reminders', '/api/messages', '/api/reminders']],
-      ['lobbies', ['/lobbies', '/api/lobbies']],
       ['audit', ['/access-logs', '/api/access-logs', '/api/export/access-logs', '/api/export/full-backup']]
     ];
     for (const [feature, prefixes] of routes) {
@@ -650,12 +645,6 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     }
     next();
   }
-
-  // ==================== LOBBY (API) ====================
-  mountLobbies(app, {
-    client, storage, log, requireAuth, actionLimiter, parseOrFail, apiError,
-    assertGuildAccess, canManageGuild: (userId, guild) => canManageGuild(userId, guild, 'lobbies'), logMod, dashMod
-  });
 
   // ==================== PUBBLICI ====================
   app.get('/health', (req, res) => {
@@ -1196,10 +1185,10 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
             : req.dashboardAccess.guildPermissions.get(g.id) || new Set();
           return {
             id: g.id, name: g.name,
-            roles: ['moderation', 'settings', 'tickets', 'communications', 'lobbies'].some(feature => permissions.has(feature))
+            roles: ['moderation', 'settings', 'tickets', 'communications'].some(feature => permissions.has(feature))
               ? g.roles.cache.filter(r => r.name !== '@everyone').map(r => ({ id: r.id, name: r.name }))
               : [],
-            channels: ['settings', 'tickets', 'communications', 'lobbies'].some(feature => permissions.has(feature))
+            channels: ['settings', 'tickets', 'communications'].some(feature => permissions.has(feature))
               ? g.channels.cache.filter(c => c.type === 0).map(c => ({ id: c.id, name: c.name }))
               : []
           };
@@ -1927,9 +1916,6 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/reminders', requireAuth, pageHandler('reminders'));
   app.get('/permissions', requireAuth, pageHandler('permissions'));
   
-  // ROTTA LOBBY (HTML)
-  app.get('/lobbies', requireAuth, pageHandler('lobbies'));
-
   app.use((err, req, res, next) => {
     log.err('web-error', err);
     if (req.path.startsWith('/api/')) return res.status(500).json({ error: 'Errore interno' });
@@ -1979,7 +1965,6 @@ function renderLayout(user, page, params = {}, security = {}) {
     messages: 'Messaggi',
     userActions: 'Gestione utenti',
     reminders: 'Reminder',
-    lobbies: 'Lobby',
     permissions: 'Permessi dashboard',
     resources: 'Resources'
   };
@@ -2003,8 +1988,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       { href: '/commands', page: 'commands', feature: 'settings', icon: '🔧', label: 'Comandi' },
       { href: '/config', page: 'config', feature: 'settings', icon: '⚙️', label: 'Config' },
       { href: '/reminders', page: 'reminders', feature: 'communications', icon: '⏰', label: 'Reminder' },
-      { href: '/messages', page: 'messages', feature: 'communications', icon: '✉️', label: 'Messaggi' },
-      { href: '/lobbies', page: 'lobbies', feature: 'lobbies', icon: '🗺️', label: 'Lobby' }
+      { href: '/messages', page: 'messages', feature: 'communications', icon: '✉️', label: 'Messaggi' }
     ] },
     { label: 'Amministrazione', items: [
       { href: '/permissions', page: 'permissions', feature: 'manager', icon: '🔑', label: 'Permessi' }
@@ -2052,7 +2036,6 @@ function renderLayout(user, page, params = {}, security = {}) {
     messages: () => renderMessagesContent(),
     userActions: () => renderUserActionsContent(params.userId || ''),
     reminders: () => renderRemindersContent(),
-    lobbies: () => renderLobbiesContent(),
     permissions: () => renderPermissionsContent()
   };
   const body = renderers[page] ? renderers[page]() : '<p>Pagina non trovata</p>';
@@ -2706,7 +2689,7 @@ function renderResourcesContent(canManageResources = false) {
       <input id="resource-kind" name="kind" type="hidden" value="custom">
       <p id="resource-form-help">Le risorse personalizzate sono pubbliche. Puoi usare un link a una guida, a un documento o a un file.</p>
       <div class="resource-form-grid">
-        <label>Titolo<input name="title" type="text" maxlength="100" required placeholder="Es. Guida alle lobby"></label>
+        <label>Titolo<input name="title" type="text" maxlength="100" required placeholder="Es. Guida al server"></label>
         <label>Categoria<input name="category" type="text" maxlength="40" placeholder="Es. Guide"></label>
         <label class="resource-form-wide">Link<input id="resource-url" name="url" type="url" maxlength="2048" required placeholder="https://..."></label>
         <label id="resource-invite-field" class="resource-form-wide" hidden>Link invito Discord<input id="resource-invite-url" name="inviteUrl" type="url" maxlength="2048" placeholder="https://discord.gg/..."></label>
@@ -2751,7 +2734,7 @@ function renderResourcesContent(canManageResources = false) {
   const resourceLabels = {
     overview: 'Dashboard', moderation: 'Moderazione', global_blacklist: 'Blacklist',
     tickets: 'Ticket', settings: 'Configurazione', analytics: 'Analytics',
-    communications: 'Comunicazioni', lobbies: 'Lobby', audit: 'Log accessi'
+    communications: 'Comunicazioni', audit: 'Log accessi'
   };
   const resourceRoutes = [
     ['settings', '/config', 'Apri configurazione'],
@@ -2759,7 +2742,6 @@ function renderResourcesContent(canManageResources = false) {
     ['moderation', '/modlogs', 'Apri moderazione'],
     ['analytics', '/charts', 'Apri analytics'],
     ['communications', '/messages', 'Apri comunicazioni'],
-    ['lobbies', '/lobbies', 'Apri lobby'],
     ['audit', '/access-logs', 'Apri log accessi'],
     ['overview', '/dashboard', 'Apri dashboard'],
     ['global_blacklist', '/dashboard', 'Apri blacklist']
@@ -3008,7 +2990,6 @@ function renderPermissionsContent() {
     ['settings', 'Configurazione e comandi', 'Impostazioni del server, welcome e comandi personalizzati.'],
     ['analytics', 'Grafici e classifiche', 'Statistiche aggregate, grafici e classifiche di attività.'],
     ['communications', 'Messaggi e reminder', 'Invio di messaggi e gestione dei promemoria.'],
-    ['lobbies', 'Lobby', 'Configurazione e gestione delle lobby del server.'],
     ['audit', 'Log degli accessi', 'Cronologia degli accessi alla dashboard e relativi dettagli.']
   ];
   const options = features.map(([key, label, description]) =>
