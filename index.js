@@ -346,14 +346,15 @@ const ModLogModule = {
         roleChanges.added.length && `✅ **Additions:**\n　▶ ${roleChanges.added.map(role => role.id ? `<@&${role.id}>` : role.name).join('\n　▶ ')}`,
         roleChanges.removed.length && `❌ **Removals:**\n　▶ ${roleChanges.removed.map(role => role.id ? `<@&${role.id}>` : role.name).join('\n　▶ ')}`
       ].filter(Boolean).join('\n\n');
-      const roleUpdateDescription = roleChanges && [
+      const isMemberUpdate = Boolean(roleChanges || logData.memberChanges);
+      const updateDescription = isMemberUpdate && [
         `▶ **Responsible:** ${logData.moderatorId ? `<@${logData.moderatorId}> \`${logData.moderatorId}\`` : logData.moderator || 'Unknown'}`,
         `▶ **Target:** <@${logData.targetId}> \`${logData.targetId}\``,
         `▶ <t:${Math.floor((logData.eventTimestamp || Date.now()) / 1000)}:F>`,
         '**Changes**',
-        roleChangeSections || 'Nessun ruolo modificato.'
+        roleChangeSections || logData.memberChanges || 'Nessuna modifica.'
       ].join('\n');
-      const fields = roleChanges ? [] : [
+      const fields = isMemberUpdate ? [] : [
         { name: 'Type', value: logData.type || 'N/A', inline: true },
         logData.target && { name: 'Target', value: logData.target, inline: true },
         logData.moderator && { name: 'Moderator', value: logData.moderator, inline: true },
@@ -365,11 +366,11 @@ const ModLogModule = {
       ].filter(Boolean);
 
       const embed = EmbedManager.createEmbed({
-        title: logData.title || 'Azione Mod',
-        description: roleUpdateDescription,
-        color: roleChanges ? 0xF47B20 : 0x5865F2,
+        title: logData.title || (roleChanges ? 'Member Role Update' : 'Azione Mod'),
+        description: updateDescription,
+        color: isMemberUpdate ? 0xF47B20 : 0x5865F2,
         fields,
-        timestamp: !roleChanges
+        timestamp: !isMemberUpdate
       });
 
       await ch.send({ embeds: [embed] }).catch(err => log.warn(`Log send fallito: ${err.message}`));
@@ -800,6 +801,34 @@ function describeAuditChanges(entry) {
   }).filter(Boolean).join('; ').slice(0, 1000);
 }
 
+function formatMemberUpdateChanges(entry) {
+  const labels = {
+    nick: 'Nickname',
+    mute: 'Mute',
+    deaf: 'Deaf',
+    communication_disabled_until: 'Timeout',
+    pending: 'Membership screening'
+  };
+  const formatValue = value => {
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (value == null || value === '') return 'None';
+    if (typeof value === 'object') return value.name || value.id || 'Updated';
+    return String(value);
+  };
+
+  return (entry.changes || [])
+    .filter(change => change.key !== 'roles' && change.key !== '$add' && change.key !== '$remove')
+    .map(change => {
+      const oldValue = change.old ?? change.old_value;
+      const newValue = change.new ?? change.new_value;
+      if (oldValue === undefined && newValue === undefined) return null;
+      const label = labels[change.key] || change.key.replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase());
+      return `▶ **${label}**\n　${formatValue(oldValue)} ▶ ${formatValue(newValue)}`;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 function getAuditRoleChanges(entry) {
   const result = { added: [], removed: [] };
   const normalize = value => (Array.isArray(value) ? value : value ? [value] : [])
@@ -876,15 +905,18 @@ async function handleGuildAuditLogEntryCreate(entry, guild) {
     : 'Sistema Discord';
   const details = describeAuditChanges(entry);
   const isRoleUpdate = entry.action === AuditLogEvent.MemberRoleUpdate;
+  const isMemberUpdate = entry.action === AuditLogEvent.MemberUpdate;
+  const memberChanges = isMemberUpdate ? formatMemberUpdateChanges(entry) : null;
   await ModLogModule.logUserAction(guild, {
     type: action.type,
-    title: isRoleUpdate ? 'Member Role Update' : action.title,
+    title: isRoleUpdate ? 'Member Role Update' : isMemberUpdate ? 'Member Update' : action.title,
     targetId,
-    target: `${targetName} (${targetId})`,
-    moderator,
+    target: isRoleUpdate || isMemberUpdate ? `<@${targetId}> (\`${targetId}\`)` : `${targetName} (${targetId})`,
+    moderator: isRoleUpdate || isMemberUpdate ? (moderatorId ? `<@${moderatorId}> (\`${moderatorId}\`)` : moderator) : moderator,
     moderatorId,
     eventTimestamp: entry.createdTimestamp,
     roleChanges: isRoleUpdate ? getAuditRoleChanges(entry) : undefined,
+    memberChanges,
     reason: entry.reason || details || 'Azione registrata nei log di Discord'
   });
 }
@@ -904,35 +936,9 @@ async function handleGuildMemberRemove(member) {
     return;
   }
 
-  const cutoff = new Date(Date.now() - 15000).toISOString();
-  const alreadyLogged = storage.db.prepare(`
-    SELECT 1 FROM mod_logs
-    WHERE guild_id = ? AND target_id = ? AND timestamp >= ?
-      AND type IN ('Kick', 'Kick (dashboard)', 'Ban', 'Ban (dashboard)', 'Blacklist Kick')
-    LIMIT 1
-  `).get(member.guild.id, member.id, cutoff);
-  if (alreadyLogged) return;
-
-  await ModLogModule.logUserAction(member.guild, {
-    type: 'Uscita',
-    title: 'Utente uscito dal server',
-    targetId: member.id,
-    target: `${member.user.username} (${member.id})`,
-    moderator: 'Uscita volontaria',
-    reason: 'Il membro ha lasciato il server'
-  });
 }
 
 async function handleGuildMemberAdd(member) {
-  await ModLogModule.logUserAction(member.guild, {
-    type: 'Ingresso',
-    title: 'Utente entrato nel server',
-    targetId: member.user.id,
-    target: `${member.user.username} (${member.user.id})`,
-    moderator: 'Ingresso autonomo',
-    reason: 'Nuovo membro nel server'
-  });
-
   if (storage.isBlacklisted(member.user.id)) {
     const entry = storage.getBlacklistEntry(member.user.id);
     try {
