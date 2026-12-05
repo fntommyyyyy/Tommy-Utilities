@@ -2018,6 +2018,19 @@ function renderLayout(user, page, params = {}, security = {}) {
       `<a href="${item.href}" class="${page === item.page ? 'active' : ''}"><span class="nav-icon">${item.icon}</span>${item.label}</a>`
     ).join('')}`;
   }).join('');
+  const primaryNavLabels = { dashboard: 'Home', modlogs: 'Mod Logs', tickets: 'Ticket', config: 'Config', charts: 'Grafici', resources: 'Risorse' };
+  const primaryNavigation = ['dashboard', 'modlogs', 'tickets', 'config', 'charts', 'resources']
+    .map(navPage => navItems.find(item => item.page === navPage))
+    .filter(Boolean)
+    .map(item => `<a href="${item.href}" class="${page === item.page ? 'active' : ''}">${primaryNavLabels[item.page]}</a>`)
+    .join('');
+  const quickToolPages = ['config', 'messages', 'permissions', 'tickets'];
+  const quickToolsNavigation = quickToolPages
+    .map(navPage => navItems.find(item => item.page === navPage))
+    .filter(Boolean)
+    .slice(0, 4)
+    .map(item => `<a class="quick-tool" href="${item.href}"><span class="quick-tool-icon">${item.icon}</span><strong>${item.label}</strong></a>`)
+    .join('');
 
   // Ogni pagina viene generata solo quando è quella richiesta
   const renderers = {
@@ -2459,6 +2472,92 @@ function renderLayout(user, page, params = {}, security = {}) {
     .hero-actions { justify-content: center; }
     .section { border-radius: 15px; }
   }
+  .app-main { width: 100%; min-height: 100vh; margin: 0; padding: 0 0 48px; }
+  .content-area { width: min(calc(100% - 48px), 1420px); margin: 0 auto; }
+  .topbar { position: sticky; top: 0; z-index: 30; display: flex; width: 100%; min-height: 74px; align-items: center; justify-content: space-between; gap: 20px; margin: 0 0 36px; padding: 10px clamp(18px, 5vw, 82px); border: 0; border-bottom: 1px solid rgba(190, 164, 111, .14); border-radius: 0; background: rgba(9, 9, 8, .94); box-shadow: 0 8px 26px rgba(0, 0, 0, .22); backdrop-filter: blur(18px); }
+  .brand { min-width: max-content; padding: 0; gap: 10px; }
+  .brand-mark { width: 38px; height: 38px; margin: 0; border-radius: 50%; font-size: 17px; }
+  .brand strong { color: #f0eee7; font-size: 13px; letter-spacing: -.025em; }
+  .primary-nav { display: flex; min-width: 0; align-items: center; justify-content: center; gap: 4px; }
+  .primary-nav a { position: relative; padding: 9px 12px; border-radius: 8px; color: #99968e; font-size: 12px; font-weight: 650; white-space: nowrap; transition: background .16s ease, color .16s ease; }
+  .primary-nav a:hover { background: rgba(255, 255, 255, .055); color: #f3f0e9; }
+  .primary-nav a.active { background: rgba(255, 255, 255, .065); color: #f1c96b; }
+  .primary-nav a.active::before { position: absolute; top: 50%; left: 3px; width: 5px; height: 5px; border-radius: 50%; background: #d3a94f; content: ""; transform: translateY(-50%); }
+  .topbar-actions { flex: 0 0 auto; gap: 12px; }
+  .search-box { width: min(250px, 18vw); }
+  .search-box form { gap: 6px; }
+  .search-box input { min-width: 0; height: 38px; margin: 0; padding: 8px 10px; font-size: 11px; }
+  .search-box button { height: 38px; padding: 7px 10px; }
+  .menu-toggle { display: inline-flex; width: auto; height: 38px; align-items: center; justify-content: center; gap: 8px; padding: 7px 11px; border-color: rgba(190, 164, 111, .18); background: rgba(255, 255, 255, .04); color: #d6d1c5; box-shadow: none; font-size: 12px; }
+  .menu-toggle:hover { background: rgba(255, 255, 255, .08); }
+  .menu-toggle-label { font-size: 11px; }
+  .account-menu { position: relative; }
+  .account-trigger { display: flex; min-height: 42px; align-items: center; gap: 9px; padding: 3px 4px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: #eeeae1; box-shadow: none; }
+  .account-trigger:hover, .account-trigger[aria-expanded="true"] { transform: none; background: rgba(255, 255, 255, .055); }
+  .account-trigger img { width: 40px; height: 40px; border: 1px solid rgba(220, 184, 102, .45); border-radius: 50%; object-fit: cover; }
+  .account-trigger .user-name { max-width: 110px; color: #e7e4dc; font-size: 12px; }
+  .account-chevron { padding: 0 5px 3px 0; color: #99948a; font-size: 14px; }
+  .account-popover { position: absolute; top: calc(100% + 13px); right: 0; z-index: 40; width: 320px; margin: 0; padding: 11px; overflow: visible; border: 1px solid rgba(190, 164, 111, .16); border-radius: 17px; background: #11110f; box-shadow: 0 20px 60px rgba(0, 0, 0, .65); }
+  .account-popover[hidden] { display: none; }
+  .account-identity { display: flex; align-items: center; gap: 10px; padding: 3px 3px 12px; }
+  .account-identity img { width: 48px; height: 48px; border: 2px solid #8e8a82; border-radius: 50%; object-fit: cover; }
+  .account-identity strong { display: block; color: #f3f1ec; font-size: 14px; }
+  .staff-badge { display: inline-block; margin-top: 4px; padding: 3px 8px; border-radius: 99px; background: #393936; color: #e5e3de; font-size: 9px; font-weight: 750; letter-spacing: .06em; }
+  .quick-tools-heading { margin: 8px 3px 7px; color: #8d8a82; font-size: 10px; font-weight: 700; }
+  .quick-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .quick-tool { display: flex; min-height: 73px; flex-direction: column; justify-content: space-between; padding: 10px; border: 1px solid rgba(190, 164, 111, .09); border-radius: 12px; background: #181817; color: #efede8; transition: border-color .16s ease, background .16s ease; }
+  .quick-tool:hover { border-color: rgba(220, 184, 102, .32); background: #201f1c; color: #fff; }
+  .quick-tool-icon { display: grid; width: 27px; height: 27px; place-items: center; border-radius: 8px; background: #30302e; font-size: 13px; }
+  .quick-tool strong { font-size: 11px; }
+  .account-actions { display: flex; gap: 8px; margin-top: 9px; }
+  .account-actions button, .logout-link { display: inline-flex; min-height: 36px; flex: 1; align-items: center; justify-content: center; padding: 7px 9px; border-radius: 9px; font-size: 10px; font-weight: 700; }
+  .account-actions .secondary { border-color: rgba(255, 255, 255, .035); background: #222220; color: #e4e0d9; }
+  .logout-link { background: rgba(145, 44, 44, .17); color: #ed6a66; }
+  .logout-link:hover { background: rgba(145, 44, 44, .26); color: #ff8580; }
+  .login-button { padding: 9px 14px; border-radius: 9px; background: linear-gradient(135deg, #f1d27d, #c99a3f); color: #11100d; font-size: 12px; font-weight: 750; }
+  .route-heading { margin: 0 0 24px; }
+  .route-heading .eyebrow { color: #c4a457; font-size: 10px; font-weight: 700; letter-spacing: .17em; }
+  .route-heading h1 { margin-top: 4px; font-size: clamp(24px, 3vw, 34px); }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
+  .app-sidebar { position: fixed; z-index: 40; top: 88px; right: 22px; bottom: auto; left: auto; display: flex; width: min(380px, calc(100vw - 32px)); height: min(780px, calc(100vh - 106px)); padding: 20px 16px 16px; overflow: hidden; border: 1px solid rgba(190, 164, 111, .18); border-radius: 18px; background: #11110f; box-shadow: 0 20px 60px rgba(0, 0, 0, .62); opacity: 0; visibility: hidden; transform: translateX(calc(100% + 32px)); transition: transform .22s ease, opacity .22s ease, visibility .22s ease; }
+  body.sidebar-open .app-sidebar { opacity: 1; visibility: visible; transform: translateX(0); }
+  .app-sidebar .brand { min-height: 48px; padding: 0 4px 14px; border-bottom: 1px solid rgba(190, 164, 111, .12); }
+  .app-sidebar .brand-mark { width: 34px; height: 34px; }
+  .drawer-search { display: none; }
+  .sidebar-nav { gap: 3px; padding-top: 6px; }
+  .sidebar-nav a { min-height: 38px; padding: 7px 10px; }
+  .sidebar-overlay { position: fixed; z-index: 19; inset: 0; display: none; border: 0; border-radius: 0; background: rgba(0, 0, 0, .55); opacity: 0; pointer-events: none; }
+  body.sidebar-open .sidebar-overlay { display: block; opacity: 1; pointer-events: auto; }
+  @media (max-width: 1250px) {
+    .primary-nav a:nth-child(n+5) { display: none; }
+    .search-box { width: min(210px, 17vw); }
+  }
+  @media (max-width: 980px) {
+    .primary-nav a:nth-child(n+4) { display: none; }
+    .search-box { width: min(185px, 19vw); }
+  }
+  @media (max-width: 760px) {
+    .topbar { min-height: 66px; gap: 10px; margin-bottom: 24px; padding: 9px 16px; }
+    .primary-nav, .search-box { display: none; }
+    .topbar-actions { gap: 8px; }
+    .menu-toggle { width: 38px; padding: 7px; }
+    .menu-toggle-label, .account-trigger .user-name, .account-chevron { display: none; }
+    .account-trigger { padding: 2px; }
+    .account-trigger img { width: 38px; height: 38px; }
+    .app-sidebar { top: 73px; right: 8px; height: min(760px, calc(100vh - 84px)); }
+    .drawer-search { display: block; padding: 12px 0 3px; }
+    .drawer-search .search-box { display: block; width: 100%; }
+    .content-area { width: calc(100% - 32px); }
+    .route-heading { margin-bottom: 19px; }
+  }
+  @media (max-width: 420px) {
+    .topbar { padding-right: 12px; padding-left: 12px; }
+    .brand { gap: 7px; }
+    .brand-mark { width: 34px; height: 34px; }
+    .brand strong { font-size: 11px; }
+    .account-popover { right: -3px; width: min(320px, calc(100vw - 24px)); }
+    .content-area { width: calc(100% - 24px); }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   }
@@ -2470,6 +2569,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       <span class="brand-mark" aria-hidden="true">T</span>
       <span><strong>TOMMY UTILITIES</strong><small>BOT CONTROL CENTER</small></span>
     </a>
+    ${searchControl ? `<div class="drawer-search">${searchControl}</div>` : ''}
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="Navigazione dashboard">
       ${sidebarNavigation}
     </nav>
@@ -2478,48 +2578,77 @@ function renderLayout(user, page, params = {}, security = {}) {
   <button class="sidebar-overlay" id="sidebar-overlay" type="button" aria-label="Chiudi navigazione"></button>
   <main class="app-main">
     <header class="topbar">
-      <div class="topbar-left">
-        <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar-nav" aria-label="Apri navigazione">☰</button>
-        <div class="page-heading"><p class="eyebrow">CONTROL PANEL</p><h1>${escapeHtml(pageTitle)}</h1></div>
-      </div>
+      <a class="brand" href="${sidebarHome}" aria-label="Tommy Utilities, dashboard">
+        <span class="brand-mark" aria-hidden="true">T</span>
+        <span class="brand-name"><strong>TOMMY UTILITIES</strong></span>
+      </a>
+      <nav class="primary-nav" aria-label="Navigazione principale">${primaryNavigation}</nav>
       <div class="topbar-actions">
         ${searchControl}
+        <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar-nav" aria-label="Apri tutti gli strumenti"><span aria-hidden="true">☰</span><span class="menu-toggle-label">Strumenti</span></button>
         ${user ? `
-          <div class="user">
-            <img src="${avatar}" alt="">
-            <span class="user-name">${name}</span>
-            <div class="user-actions">
-              <button class="secondary small" onclick="logoutAll()" title="Invalida tutte le sessioni">🔓 Logout Globale</button>
-              <a href="/auth/logout"><button class="danger small">Logout</button></a>
-            </div>
+          <div class="account-menu" id="account-menu">
+            <button class="account-trigger" id="account-toggle" type="button" aria-expanded="false" aria-controls="account-popover" aria-label="Apri menu account">
+              <img src="${avatar}" alt="">
+              <span class="user-name">${name}</span>
+              <span class="account-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <section class="account-popover" id="account-popover" hidden>
+              <div class="account-identity">
+                <img src="${avatar}" alt="">
+                <div><strong>${name}</strong>${security.isDashboardManager ? '<span class="staff-badge">STAFF</span>' : ''}</div>
+              </div>
+              ${quickToolsNavigation ? `<p class="quick-tools-heading">${security.isDashboardManager ? 'Strumenti staff' : 'Scorciatoie'}</p><nav class="quick-tools" aria-label="Strumenti rapidi">${quickToolsNavigation}</nav>` : ''}
+              <div class="account-actions">
+                <button class="secondary small" onclick="logoutAll()" title="Invalida tutte le sessioni">Logout globale</button>
+                <a class="logout-link" href="/auth/logout">Logout</a>
+              </div>
+            </section>
           </div>
         ` : `
-          <div class="user">
-            <span class="user-name">Accesso pubblico</span>
-            <div class="user-actions"><a href="/auth/login"><button class="small">Accedi</button></a></div>
-          </div>
+          <a class="login-button" href="/auth/login">Accedi</a>
         `}
       </div>
     </header>
-    <div class="content-area">${body}</div>
+    <div class="content-area">
+      ${page === 'dashboard' || page === 'resources' ? `<h1 class="sr-only">${escapeHtml(pageTitle)}</h1>` : `<div class="page-heading route-heading"><p class="eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p><h1>${escapeHtml(pageTitle)}</h1></div>`}
+      ${body}
+    </div>
   </main>
   <script>
     (function () {
       const toggle = document.getElementById('menu-toggle');
       const overlay = document.getElementById('sidebar-overlay');
       const nav = document.getElementById('sidebar-nav');
+      const accountMenu = document.getElementById('account-menu');
+      const accountToggle = document.getElementById('account-toggle');
+      const accountPopover = document.getElementById('account-popover');
       function setSidebarOpen(open) {
         document.body.classList.toggle('sidebar-open', open);
         toggle.setAttribute('aria-expanded', String(open));
         toggle.setAttribute('aria-label', open ? 'Chiudi navigazione' : 'Apri navigazione');
+      }
+      function setAccountOpen(open) {
+        if (!accountToggle || !accountPopover) return;
+        accountPopover.hidden = !open;
+        accountToggle.setAttribute('aria-expanded', String(open));
       }
       toggle.addEventListener('click', () => setSidebarOpen(toggle.getAttribute('aria-expanded') !== 'true'));
       overlay.addEventListener('click', () => setSidebarOpen(false));
       nav.addEventListener('click', event => {
         if (event.target.closest('a')) setSidebarOpen(false);
       });
+      if (accountToggle) {
+        accountToggle.addEventListener('click', () => setAccountOpen(accountPopover.hidden));
+        document.addEventListener('click', event => {
+          if (!accountMenu.contains(event.target)) setAccountOpen(false);
+        });
+      }
       document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') setSidebarOpen(false);
+        if (event.key === 'Escape') {
+          setSidebarOpen(false);
+          setAccountOpen(false);
+        }
       });
       window.addEventListener('resize', () => {
         if (window.innerWidth > 760) setSidebarOpen(false);
