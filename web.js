@@ -1994,6 +1994,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       { href: '/permissions', page: 'permissions', feature: 'manager', icon: '🔑', label: 'Permessi' }
     ] }
   ];
+  const navSectionI18n = { Workspace: 'section.workspace', Moderazione: 'section.moderation', Bot: 'section.bot', Amministrazione: 'section.admin' };
   const navItems = navSections.flatMap(section => section.items).filter(item =>
     item.feature === 'manager' ? security.isDashboardManager :
       item.feature === 'resources' ? canViewResources :
@@ -2003,8 +2004,8 @@ function renderLayout(user, page, params = {}, security = {}) {
   const searchControl = permissions.has('moderation') ? `
     <div class="search-box">
       <form action="/search" method="get">
-        <input type="text" name="q" placeholder="Cerca utente, motivo, moderatore..." value="${safeQ}" maxlength="100">
-        <button type="submit" class="secondary">Cerca</button>
+        <input type="text" name="q" placeholder="Cerca utente, motivo, moderatore..." data-i18n-placeholder="search.placeholder" value="${safeQ}" maxlength="100">
+        <button type="submit" class="secondary" data-i18n="search.submit">Cerca</button>
       </form>
     </div>` : '';
   const sidebarNavigation = navSections.map(section => {
@@ -2014,22 +2015,22 @@ function renderLayout(user, page, params = {}, security = {}) {
         item.feature === 'dashboard' ? canViewDashboard : permissions.has(item.feature)
     );
     if (!items.length) return '';
-    return `<div class="nav-label">${section.label}</div>${items.map(item =>
-      `<a href="${item.href}" class="${page === item.page ? 'active' : ''}"><span class="nav-icon">${item.icon}</span>${item.label}</a>`
+    return `<div class="nav-label" data-i18n="${navSectionI18n[section.label]}">${section.label}</div>${items.map(item =>
+      `<a href="${item.href}" class="${page === item.page ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${item.icon}</span><span data-i18n="nav.${item.page}">${item.label}</span></a>`
     ).join('')}`;
   }).join('');
   const primaryNavLabels = { dashboard: 'Home', modlogs: 'Mod Logs', tickets: 'Ticket', config: 'Config', charts: 'Grafici', resources: 'Risorse' };
   const primaryNavigation = ['dashboard', 'modlogs', 'tickets', 'config', 'charts', 'resources']
     .map(navPage => navItems.find(item => item.page === navPage))
     .filter(Boolean)
-    .map(item => `<a href="${item.href}" class="${page === item.page ? 'active' : ''}">${primaryNavLabels[item.page]}</a>`)
+    .map(item => `<a href="${item.href}" class="${page === item.page ? 'active' : ''}" data-i18n="nav.${item.page}">${primaryNavLabels[item.page]}</a>`)
     .join('');
   const quickToolPages = ['config', 'messages', 'permissions', 'tickets'];
   const quickToolsNavigation = quickToolPages
     .map(navPage => navItems.find(item => item.page === navPage))
     .filter(Boolean)
     .slice(0, 4)
-    .map(item => `<a class="quick-tool" href="${item.href}"><span class="quick-tool-icon">${item.icon}</span><strong>${item.label}</strong></a>`)
+    .map(item => `<a class="quick-tool" href="${item.href}"><span class="quick-tool-icon" aria-hidden="true">${item.icon}</span><strong data-i18n="nav.${item.page}">${item.label}</strong></a>`)
     .join('');
 
   // Ogni pagina viene generata solo quando è quella richiesta
@@ -2061,6 +2062,115 @@ function renderLayout(user, page, params = {}, security = {}) {
 <meta name="csrf-token" content="${escapeHtml(csrfToken)}">
 <title>Dashboard - ${escapeHtml(page)}</title>
 <script>
+  const dashboardTranslations = {
+    it: {
+      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Ticket', 'nav.config': 'Config',
+      'nav.charts': 'Grafici', 'nav.resources': 'Risorse', 'nav.top': 'Classifiche', 'nav.search': 'Ricerca',
+      'nav.notes': 'Note', 'nav.userActions': 'Gestione Utenti', 'nav.accesslogs': 'Accessi',
+      'nav.commands': 'Comandi', 'nav.reminders': 'Reminder', 'nav.messages': 'Messaggi', 'nav.permissions': 'Permessi',
+      'section.workspace': 'Workspace', 'section.moderation': 'Moderazione', 'section.bot': 'Bot', 'section.admin': 'Amministrazione',
+      'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Note', 'page.tickets': 'Ticket',
+      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.charts': 'Grafici', 'page.top': 'Classifiche',
+      'page.user': 'Profilo utente', 'page.search': 'Ricerca', 'page.accesslogs': 'Log accessi', 'page.messages': 'Messaggi',
+      'page.userActions': 'Gestione utenti', 'page.reminders': 'Reminder', 'page.permissions': 'Permessi dashboard', 'page.resources': 'Risorse',
+      'ui.changeLanguage': 'Cambia lingua', 'ui.openTools': 'Apri tutti gli strumenti', 'ui.closeTools': 'Chiudi navigazione',
+      'ui.tools': 'Strumenti', 'ui.openAccount': 'Apri menu account', 'ui.login': 'Accedi',
+      'ui.staffTools': 'Strumenti staff', 'ui.shortcuts': 'Scorciatoie', 'ui.globalLogout': 'Logout globale', 'ui.logout': 'Logout',
+      'search.placeholder': 'Cerca utente, motivo, moderatore...', 'search.submit': 'Cerca',
+      'hero.eyebrow': 'TOMMY UTILITIES · BOT CONTROL CENTER', 'hero.line1': 'Tutto il tuo server.',
+      'hero.line2': 'A portata di mano.', 'hero.description': 'Monitora l’operatività e gestisci le attività del tuo server da un unico pannello.',
+      'hero.moderation': 'Apri moderazione', 'hero.manageTickets': 'Gestisci ticket', 'hero.settings': 'Configurazione',
+      'hero.fullBackup': 'Esporta backup completo', 'hero.blacklist': 'Gestisci blacklist', 'hero.services': 'Stato servizi',
+      'hero.blacklistOnly': 'Gestisci la blacklist globale autorizzata per i tuoi ruoli.',
+      'backup.confirm': 'Il backup include tutti i dati salvati, compresi log e dati di accesso. Continuare?',
+      'public.line1': 'Il tuo bot.', 'public.line2': 'Sempre sotto controllo.',
+      'public.description': 'Esplora i server Discord e le risorse della community da un unico punto.',
+      'public.login': 'Accedi alla dashboard', 'public.explore': 'Scopri le risorse',
+      'public.exploreEyebrow': 'ESPLORA', 'public.resources': 'Risorse',
+      'public.resourcesDescription': 'Server Discord e risorse pubbliche della community.',
+      'public.apiOperational': 'Dashboard operativa', 'public.servicesUnavailable': 'Servizi non disponibili',
+      'public.guilds': 'Server Discord', 'public.updatedLive': 'Aggiornamento live',
+      'blacklist.addTitle': 'Aggiungi alla Blacklist', 'blacklist.addHelp': 'Bannerà l’utente in tutti i server dove il bot è presente e gli invierà un DM.',
+      'blacklist.userId': 'ID utente (17-20 cifre)', 'blacklist.username': 'Nome utente', 'blacklist.reason': 'Motivo',
+      'blacklist.add': 'Aggiungi', 'blacklist.title': 'Blacklist globale', 'blacklist.export': 'Esporta CSV',
+      'blacklist.deleteSelected': 'Elimina selezionati', 'blacklist.loading': 'Caricamento...',
+      'stats.logs': 'Log Totali', 'stats.blacklist': 'Blacklist', 'stats.guilds': 'Server gestiti', 'stats.ping': 'Ping',
+      'stats.uptime': 'Uptime', 'stats.tickets': 'Ticket Aperti', 'stats.transcripts': 'Transcripts',
+      'stats.notes': 'Note', 'stats.reminders': 'Reminder',
+      'status.live': 'MONITORAGGIO LIVE', 'status.title': 'Stato dei servizi', 'status.api': 'Dashboard API',
+      'status.gateway': 'Gateway Discord', 'status.database': 'Database', 'status.ping': 'Ping gateway',
+      'status.checking': 'Verifica stato servizi...', 'status.allOperational': 'Tutti i servizi operativi',
+      'status.problems': 'Servizi con problemi', 'status.unavailable': 'Stato non disponibile', 'status.awaiting': 'In attesa di aggiornamento',
+      'status.online': 'Online', 'status.connected': 'Connesso', 'status.disconnected': 'Disconnesso',
+      'status.operational': 'Operativo', 'status.updatedAt': 'Aggiornato alle'
+    },
+    en: {
+      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Tickets', 'nav.config': 'Settings',
+      'nav.charts': 'Analytics', 'nav.resources': 'Resources', 'nav.top': 'Leaderboards', 'nav.search': 'Search',
+      'nav.notes': 'Notes', 'nav.userActions': 'User Tools', 'nav.accesslogs': 'Access Logs',
+      'nav.commands': 'Commands', 'nav.reminders': 'Reminders', 'nav.messages': 'Messages', 'nav.permissions': 'Permissions',
+      'section.workspace': 'Workspace', 'section.moderation': 'Moderation', 'section.bot': 'Bot', 'section.admin': 'Administration',
+      'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Notes', 'page.tickets': 'Tickets',
+      'page.commands': 'Commands', 'page.config': 'Settings', 'page.charts': 'Analytics', 'page.top': 'Leaderboards',
+      'page.user': 'User profile', 'page.search': 'Search', 'page.accesslogs': 'Access logs', 'page.messages': 'Messages',
+      'page.userActions': 'User tools', 'page.reminders': 'Reminders', 'page.permissions': 'Dashboard permissions', 'page.resources': 'Resources',
+      'ui.changeLanguage': 'Change language', 'ui.openTools': 'Open all tools', 'ui.closeTools': 'Close navigation',
+      'ui.tools': 'Tools', 'ui.openAccount': 'Open account menu', 'ui.login': 'Log in',
+      'ui.staffTools': 'Staff tools', 'ui.shortcuts': 'Shortcuts', 'ui.globalLogout': 'Log out everywhere', 'ui.logout': 'Log out',
+      'search.placeholder': 'Search users, reasons, moderators...', 'search.submit': 'Search',
+      'hero.eyebrow': 'TOMMY UTILITIES · BOT CONTROL CENTER', 'hero.line1': 'Your whole server.',
+      'hero.line2': 'At your fingertips.', 'hero.description': 'Monitor operations and manage your server from one control panel.',
+      'hero.moderation': 'Open moderation', 'hero.manageTickets': 'Manage tickets', 'hero.settings': 'Settings',
+      'hero.fullBackup': 'Export full backup', 'hero.blacklist': 'Manage blacklist', 'hero.services': 'Service status',
+      'hero.blacklistOnly': 'Manage the global blacklist available to your roles.',
+      'backup.confirm': 'The backup includes all saved data, including logs and access data. Continue?',
+      'public.line1': 'Your bot.', 'public.line2': 'Always in control.',
+      'public.description': 'Explore Discord servers and community resources from one place.',
+      'public.login': 'Log in to the dashboard', 'public.explore': 'Explore resources',
+      'public.exploreEyebrow': 'EXPLORE', 'public.resources': 'Resources',
+      'public.resourcesDescription': 'Discord servers and public community resources.',
+      'public.apiOperational': 'Dashboard operational', 'public.servicesUnavailable': 'Services unavailable',
+      'public.guilds': 'Discord servers', 'public.updatedLive': 'Live update',
+      'blacklist.addTitle': 'Add to blacklist', 'blacklist.addHelp': 'The user will be banned on every server with the bot and receive a direct message.',
+      'blacklist.userId': 'User ID (17-20 digits)', 'blacklist.username': 'Username', 'blacklist.reason': 'Reason',
+      'blacklist.add': 'Add', 'blacklist.title': 'Global blacklist', 'blacklist.export': 'Export CSV',
+      'blacklist.deleteSelected': 'Remove selected', 'blacklist.loading': 'Loading...',
+      'stats.logs': 'Total Logs', 'stats.blacklist': 'Blacklist', 'stats.guilds': 'Managed servers', 'stats.ping': 'Ping',
+      'stats.uptime': 'Uptime', 'stats.tickets': 'Open tickets', 'stats.transcripts': 'Transcripts',
+      'stats.notes': 'Notes', 'stats.reminders': 'Reminders',
+      'status.live': 'LIVE MONITORING', 'status.title': 'Service status', 'status.api': 'Dashboard API',
+      'status.gateway': 'Discord gateway', 'status.database': 'Database', 'status.ping': 'Gateway ping',
+      'status.checking': 'Checking services...', 'status.allOperational': 'All services operational',
+      'status.problems': 'Some services have issues', 'status.unavailable': 'Status unavailable', 'status.awaiting': 'Waiting for an update',
+      'status.online': 'Online', 'status.connected': 'Connected', 'status.disconnected': 'Disconnected',
+      'status.operational': 'Operational', 'status.updatedAt': 'Updated at'
+    }
+  };
+  let dashboardLanguage = localStorage.getItem('tommy-dashboard-language') === 'en' ? 'en' : 'it';
+  window.__dashboardT = function (key) {
+    return dashboardTranslations[dashboardLanguage][key] || dashboardTranslations.it[key] || key;
+  };
+  window.__applyDashboardLanguage = function () {
+    document.documentElement.lang = dashboardLanguage;
+    document.querySelectorAll('[data-i18n]').forEach(element => {
+      element.textContent = window.__dashboardT(element.getAttribute('data-i18n'));
+      if (element.hasAttribute('data-i18n-runtime')) element.removeAttribute('data-i18n');
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach(element => {
+      element.setAttribute('aria-label', window.__dashboardT(element.getAttribute('data-i18n-aria')));
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(element => {
+      element.setAttribute('placeholder', window.__dashboardT(element.getAttribute('data-i18n-placeholder')));
+    });
+    const selector = document.getElementById('language-select');
+    if (selector) selector.value = dashboardLanguage;
+  };
+  window.__setDashboardLanguage = function (language) {
+    dashboardLanguage = language === 'en' ? 'en' : 'it';
+    localStorage.setItem('tommy-dashboard-language', dashboardLanguage);
+    window.__applyDashboardLanguage();
+    window.dispatchEvent(new Event('dashboard-language-changed'));
+  };
   window.__CSRF__ = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
   console.log('[csrf] iniziale:', window.__CSRF__ ? 'OK (' + window.__CSRF__.length + ' char)' : 'VUOTO');
 
@@ -2485,6 +2595,7 @@ function renderLayout(user, page, params = {}, security = {}) {
   .primary-nav a.active::before { position: absolute; top: 50%; left: 3px; width: 5px; height: 5px; border-radius: 50%; background: #d3a94f; content: ""; transform: translateY(-50%); }
   .topbar-actions { flex: 0 0 auto; gap: 12px; }
   .search-box { width: min(250px, 18vw); }
+  .language-picker select { width: 78px; height: 38px; margin: 0; padding: 6px 8px; border-color: rgba(190, 164, 111, .17); border-radius: 9px; background: rgba(255, 255, 255, .035); color: #e8dfc9; cursor: pointer; font-size: 11px; font-weight: 700; }
   .search-box form { gap: 6px; }
   .search-box input { min-width: 0; height: 38px; margin: 0; padding: 8px 10px; font-size: 11px; }
   .search-box button { height: 38px; padding: 7px 10px; }
@@ -2552,6 +2663,8 @@ function renderLayout(user, page, params = {}, security = {}) {
   }
   @media (max-width: 420px) {
     .topbar { padding-right: 12px; padding-left: 12px; }
+    .topbar-actions { gap: 5px; }
+    .language-picker select { width: 67px; padding-right: 4px; padding-left: 5px; }
     .brand { gap: 7px; }
     .brand-mark { width: 34px; height: 34px; }
     .brand strong { font-size: 11px; }
@@ -2585,10 +2698,17 @@ function renderLayout(user, page, params = {}, security = {}) {
       <nav class="primary-nav" aria-label="Navigazione principale">${primaryNavigation}</nav>
       <div class="topbar-actions">
         ${searchControl}
-        <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar-nav" aria-label="Apri tutti gli strumenti"><span aria-hidden="true">☰</span><span class="menu-toggle-label">Strumenti</span></button>
+        <label class="language-picker">
+          <span class="sr-only" data-i18n="ui.changeLanguage">Cambia lingua</span>
+          <select id="language-select" aria-label="Cambia lingua" data-i18n-aria="ui.changeLanguage">
+            <option value="it">🇮🇹 IT</option>
+            <option value="en">🇬🇧 EN</option>
+          </select>
+        </label>
+        <button class="menu-toggle" id="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar-nav" aria-label="Apri tutti gli strumenti" data-i18n-aria="ui.openTools"><span aria-hidden="true">☰</span><span class="menu-toggle-label" data-i18n="ui.tools">Strumenti</span></button>
         ${user ? `
           <div class="account-menu" id="account-menu">
-            <button class="account-trigger" id="account-toggle" type="button" aria-expanded="false" aria-controls="account-popover" aria-label="Apri menu account">
+            <button class="account-trigger" id="account-toggle" type="button" aria-expanded="false" aria-controls="account-popover" aria-label="Apri menu account" data-i18n-aria="ui.openAccount">
               <img src="${avatar}" alt="">
               <span class="user-name">${name}</span>
               <span class="account-chevron" aria-hidden="true">⌄</span>
@@ -2598,20 +2718,20 @@ function renderLayout(user, page, params = {}, security = {}) {
                 <img src="${avatar}" alt="">
                 <div><strong>${name}</strong>${security.isDashboardManager ? '<span class="staff-badge">STAFF</span>' : ''}</div>
               </div>
-              ${quickToolsNavigation ? `<p class="quick-tools-heading">${security.isDashboardManager ? 'Strumenti staff' : 'Scorciatoie'}</p><nav class="quick-tools" aria-label="Strumenti rapidi">${quickToolsNavigation}</nav>` : ''}
+              ${quickToolsNavigation ? `<p class="quick-tools-heading" data-i18n="${security.isDashboardManager ? 'ui.staffTools' : 'ui.shortcuts'}">${security.isDashboardManager ? 'Strumenti staff' : 'Scorciatoie'}</p><nav class="quick-tools" aria-label="Strumenti rapidi">${quickToolsNavigation}</nav>` : ''}
               <div class="account-actions">
-                <button class="secondary small" onclick="logoutAll()" title="Invalida tutte le sessioni">Logout globale</button>
-                <a class="logout-link" href="/auth/logout">Logout</a>
+                <button class="secondary small" onclick="logoutAll()" title="Invalida tutte le sessioni" data-i18n="ui.globalLogout">Logout globale</button>
+                <a class="logout-link" href="/auth/logout" data-i18n="ui.logout">Logout</a>
               </div>
             </section>
           </div>
         ` : `
-          <a class="login-button" href="/auth/login">Accedi</a>
+          <a class="login-button" href="/auth/login" data-i18n="ui.login">Accedi</a>
         `}
       </div>
     </header>
     <div class="content-area">
-      ${page === 'dashboard' || page === 'resources' ? `<h1 class="sr-only">${escapeHtml(pageTitle)}</h1>` : `<div class="page-heading route-heading"><p class="eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p><h1>${escapeHtml(pageTitle)}</h1></div>`}
+      ${page === 'dashboard' || page === 'resources' ? `<h1 class="sr-only" data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1>` : `<div class="page-heading route-heading"><p class="eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p><h1 data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1></div>`}
       ${body}
     </div>
   </main>
@@ -2623,10 +2743,11 @@ function renderLayout(user, page, params = {}, security = {}) {
       const accountMenu = document.getElementById('account-menu');
       const accountToggle = document.getElementById('account-toggle');
       const accountPopover = document.getElementById('account-popover');
+      const languageSelect = document.getElementById('language-select');
       function setSidebarOpen(open) {
         document.body.classList.toggle('sidebar-open', open);
         toggle.setAttribute('aria-expanded', String(open));
-        toggle.setAttribute('aria-label', open ? 'Chiudi navigazione' : 'Apri navigazione');
+        toggle.setAttribute('aria-label', window.__dashboardT(open ? 'ui.closeTools' : 'ui.openTools'));
       }
       function setAccountOpen(open) {
         if (!accountToggle || !accountPopover) return;
@@ -2644,6 +2765,9 @@ function renderLayout(user, page, params = {}, security = {}) {
           if (!accountMenu.contains(event.target)) setAccountOpen(false);
         });
       }
+      languageSelect.value = localStorage.getItem('tommy-dashboard-language') === 'en' ? 'en' : 'it';
+      window.__applyDashboardLanguage();
+      languageSelect.addEventListener('change', () => window.__setDashboardLanguage(languageSelect.value));
       document.addEventListener('keydown', event => {
         if (event.key === 'Escape') {
           setSidebarOpen(false);
@@ -2703,68 +2827,68 @@ function renderDashboardContent(security = {}) {
   const canManageCommunications = permissions.has('communications');
   const canManageGlobalBlacklist = security.canUseGlobalBlacklist === true;
   const quickLinks = [
-    canModerate ? '<a class="hero-button hero-button-primary" href="/modlogs">Apri moderazione <span aria-hidden="true">→</span></a>' : '',
-    permissions.has('tickets') ? '<a class="hero-button hero-button-secondary" href="/tickets">Gestisci ticket</a>' : '',
-    permissions.has('settings') ? '<a class="hero-button hero-button-secondary" href="/config">Configurazione</a>' : '',
-    security.canExportFullBackup ? '<a class="hero-button hero-button-secondary" href="/api/export/full-backup" onclick="return confirm(&quot;Il backup include tutti i dati salvati, compresi log e dati di accesso. Continuare?&quot;)">Esporta backup completo</a>' : '',
-    canManageGlobalBlacklist ? '<a class="hero-button hero-button-primary" href="#blacklist-content">Gestisci blacklist</a>' : '',
-    canViewOverview ? '<a class="hero-button hero-button-quiet" href="#service-status">Stato servizi <span aria-hidden="true">↓</span></a>' : ''
+    canModerate ? '<a class="hero-button hero-button-primary" href="/modlogs"><span data-i18n="hero.moderation">Apri moderazione</span><span aria-hidden="true">→</span></a>' : '',
+    permissions.has('tickets') ? '<a class="hero-button hero-button-secondary" href="/tickets" data-i18n="hero.manageTickets">Gestisci ticket</a>' : '',
+    permissions.has('settings') ? '<a class="hero-button hero-button-secondary" href="/config" data-i18n="hero.settings">Configurazione</a>' : '',
+    security.canExportFullBackup ? '<a class="hero-button hero-button-secondary" href="/api/export/full-backup" onclick="return confirm(window.__dashboardT(&quot;backup.confirm&quot;))" data-i18n="hero.fullBackup">Esporta backup completo</a>' : '',
+    canManageGlobalBlacklist ? '<a class="hero-button hero-button-primary" href="#blacklist-content" data-i18n="hero.blacklist">Gestisci blacklist</a>' : '',
+    canViewOverview ? '<a class="hero-button hero-button-quiet" href="#service-status"><span data-i18n="hero.services">Stato servizi</span><span aria-hidden="true">↓</span></a>' : ''
   ].filter(Boolean).join('');
   const blacklistStat = canManageGlobalBlacklist
-    ? '<div class="card"><h2>Blacklist</h2><div class="value" id="stat-bl">...</div></div>'
+    ? '<div class="card"><h2 data-i18n="stats.blacklist">Blacklist</h2><div class="value" id="stat-bl">...</div></div>'
     : '';
   const moderationPanels = canManageGlobalBlacklist ? `
     <div class="section">
-      <h2>➕ Aggiungi alla Blacklist</h2>
-      <p style="color:#888;font-size:13px;margin-bottom:12px;">Bannerà l'utente in tutti i server dove il bot è presente e gli invierà un DM.</p>
+      <h2><span aria-hidden="true">➕ </span><span data-i18n="blacklist.addTitle">Aggiungi alla Blacklist</span></h2>
+      <p style="color:#888;font-size:13px;margin-bottom:12px;" data-i18n="blacklist.addHelp">Bannerà l’utente in tutti i server dove il bot è presente e gli invierà un DM.</p>
       <div class="form-row">
-        <input type="text" id="bl-userId" placeholder="ID utente (17-20 cifre)" maxlength="20">
-        <input type="text" id="bl-username" placeholder="Username" maxlength="64">
-        <input type="text" id="bl-reason" placeholder="Motivo" maxlength="500">
-        <button onclick="addBL()">Aggiungi</button>
+        <input type="text" id="bl-userId" placeholder="ID utente (17-20 cifre)" data-i18n-placeholder="blacklist.userId" maxlength="20">
+        <input type="text" id="bl-username" placeholder="Nome utente" data-i18n-placeholder="blacklist.username" maxlength="64">
+        <input type="text" id="bl-reason" placeholder="Motivo" data-i18n-placeholder="blacklist.reason" maxlength="500">
+        <button onclick="addBL()" data-i18n="blacklist.add">Aggiungi</button>
       </div>
       <div id="bl-msg"></div>
     </div>
     <div class="section">
-      <h2>🚫 Blacklist Globale</h2>
+      <h2><span aria-hidden="true">🚫 </span><span data-i18n="blacklist.title">Blacklist globale</span></h2>
       <div class="export-bar">
-        <a href="/api/export/blacklist.csv">📥 Esporta CSV</a>
-        <a href="#" onclick="bulkDeleteBL();return false;">🗑️ Elimina selezionati</a>
+        <a href="/api/export/blacklist.csv"><span aria-hidden="true">📥 </span><span data-i18n="blacklist.export">Esporta CSV</span></a>
+        <a href="#" onclick="bulkDeleteBL();return false;"><span aria-hidden="true">🗑️ </span><span data-i18n="blacklist.deleteSelected">Elimina selezionati</span></a>
       </div>
-      <div id="blacklist-content" class="loading">Caricamento...</div>
+      <div id="blacklist-content" class="loading" data-i18n="blacklist.loading">Caricamento...</div>
     </div>` : '';
   const statusPanel = canViewOverview ? `
     <section class="section status-panel" id="service-status">
       <div class="status-panel-heading">
-        <div><p class="hero-eyebrow">MONITORAGGIO LIVE</p><h2>Stato dei servizi</h2></div>
-        <span class="status-updated" id="status-updated">In attesa di aggiornamento</span>
+        <div><p class="hero-eyebrow" data-i18n="status.live">MONITORAGGIO LIVE</p><h2 data-i18n="status.title">Stato dei servizi</h2></div>
+        <span class="status-updated" id="status-updated" data-i18n="status.awaiting" data-i18n-runtime>In attesa di aggiornamento</span>
       </div>
       <div class="status-grid">
-        <div class="status-item"><span class="status-item-label">Dashboard API</span><strong class="status-value checking" id="status-api">Controllo...</strong></div>
-        <div class="status-item"><span class="status-item-label">Gateway Discord</span><strong class="status-value checking" id="status-bot">Controllo...</strong></div>
-        <div class="status-item"><span class="status-item-label">Database</span><strong class="status-value checking" id="status-database">Controllo...</strong></div>
-        <div class="status-item"><span class="status-item-label">Ping gateway</span><strong class="status-value checking" id="status-ping">—</strong></div>
+        <div class="status-item"><span class="status-item-label" data-i18n="status.api">Dashboard API</span><strong class="status-value checking" id="status-api" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+        <div class="status-item"><span class="status-item-label" data-i18n="status.gateway">Gateway Discord</span><strong class="status-value checking" id="status-bot" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+        <div class="status-item"><span class="status-item-label" data-i18n="status.database">Database</span><strong class="status-value checking" id="status-database" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+        <div class="status-item"><span class="status-item-label" data-i18n="status.ping">Ping gateway</span><strong class="status-value checking" id="status-ping">—</strong></div>
       </div>
     </section>` : '';
   const statsGrid = canViewOverview ? `
     <div class="grid dashboard-stats">
-      ${canModerate ? '<div class="card"><h2>Log Totali</h2><div class="value" id="stat-logs">...</div></div>' : ''}
+      ${canModerate ? '<div class="card"><h2 data-i18n="stats.logs">Log Totali</h2><div class="value" id="stat-logs">...</div></div>' : ''}
       ${blacklistStat}
-      <div class="card"><h2>Server gestiti</h2><div class="value" id="stat-guilds">...</div></div>
-      <div class="card"><h2>Ping</h2><div class="value" id="stat-ping">...</div></div>
-      <div class="card"><h2>Uptime</h2><div class="value" id="stat-uptime">...</div></div>
-      ${canManageTickets ? '<div class="card"><h2>Ticket Aperti</h2><div class="value" id="stat-tickets">...</div></div><div class="card"><h2>Transcripts</h2><div class="value" id="stat-transcripts">...</div></div>' : ''}
-      ${canModerate ? '<div class="card"><h2>Note</h2><div class="value" id="stat-notes">...</div></div>' : ''}
-      ${canManageCommunications ? '<div class="card"><h2>Reminder</h2><div class="value" id="stat-reminders">...</div></div>' : ''}
+      <div class="card"><h2 data-i18n="stats.guilds">Server gestiti</h2><div class="value" id="stat-guilds">...</div></div>
+      <div class="card"><h2 data-i18n="stats.ping">Ping</h2><div class="value" id="stat-ping">...</div></div>
+      <div class="card"><h2 data-i18n="stats.uptime">Uptime</h2><div class="value" id="stat-uptime">...</div></div>
+      ${canManageTickets ? '<div class="card"><h2 data-i18n="stats.tickets">Ticket Aperti</h2><div class="value" id="stat-tickets">...</div></div><div class="card"><h2 data-i18n="stats.transcripts">Transcripts</h2><div class="value" id="stat-transcripts">...</div></div>' : ''}
+      ${canModerate ? '<div class="card"><h2 data-i18n="stats.notes">Note</h2><div class="value" id="stat-notes">...</div></div>' : ''}
+      ${canManageCommunications ? '<div class="card"><h2 data-i18n="stats.reminders">Reminder</h2><div class="value" id="stat-reminders">...</div></div>' : ''}
     </div>` : '';
   return `
   <section class="dashboard-hero">
     <div class="hero-mark" aria-hidden="true">T</div>
-    <p class="hero-eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p>
-    <h2>Tutto il tuo server.<br><span>A portata di mano.</span></h2>
-    <p class="hero-description">${canViewOverview ? 'Monitora l\'operatività e gestisci le attività del tuo server da un unico pannello.' : 'Gestisci la blacklist globale autorizzata per i tuoi ruoli.'}</p>
+    <p class="hero-eyebrow" data-i18n="hero.eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p>
+    <h2><span data-i18n="hero.line1">Tutto il tuo server.</span><br><span data-i18n="hero.line2">A portata di mano.</span></h2>
+    <p class="hero-description" data-i18n="${canViewOverview ? 'hero.description' : 'hero.blacklistOnly'}">${canViewOverview ? 'Monitora l’operatività e gestisci le attività del tuo server da un unico pannello.' : 'Gestisci la blacklist globale autorizzata per i tuoi ruoli.'}</p>
     <div class="hero-actions">${quickLinks}</div>
-    ${canViewOverview ? '<div class="hero-status"><span class="status-led checking" id="status-led"></span><span id="status-summary" aria-live="polite">Verifica stato servizi...</span></div>' : ''}
+    ${canViewOverview ? '<div class="hero-status"><span class="status-led checking" id="status-led"></span><span id="status-summary" data-i18n="status.checking" data-i18n-runtime aria-live="polite">Verifica stato servizi...</span></div>' : ''}
   </section>
 
   ${statsGrid}
@@ -2801,10 +2925,10 @@ function renderDashboardContent(security = {}) {
   }
   function markStatusUnavailable() {
     document.getElementById('status-led').className = 'status-led offline';
-    document.getElementById('status-summary').textContent = 'Stato non disponibile';
-    setStatus('status-api', 'offline', 'Non disponibile');
-    setStatus('status-bot', 'offline', 'Non disponibile');
-    setStatus('status-database', 'offline', 'Non disponibile');
+    document.getElementById('status-summary').textContent = window.__dashboardT('status.unavailable');
+    setStatus('status-api', 'offline', window.__dashboardT('status.unavailable'));
+    setStatus('status-bot', 'offline', window.__dashboardT('status.unavailable'));
+    setStatus('status-database', 'offline', window.__dashboardT('status.unavailable'));
     setStatus('status-ping', 'offline', 'N/D');
   }
   async function loadStatus() {
@@ -2814,12 +2938,12 @@ function renderDashboardContent(security = {}) {
       const status = await res.json();
       const servicesOnline = status.status === 'operational';
       document.getElementById('status-led').className = 'status-led ' + (servicesOnline ? 'online' : 'offline');
-      document.getElementById('status-summary').textContent = servicesOnline ? 'Tutti i servizi operativi' : 'Servizi con problemi';
-      setStatus('status-api', 'online', 'Online');
-      setStatus('status-bot', status.botOnline ? 'online' : 'offline', status.botOnline ? 'Connesso' : 'Disconnesso');
-      setStatus('status-database', status.databaseReady ? 'online' : 'offline', status.databaseReady ? 'Operativo' : 'Non disponibile');
+      document.getElementById('status-summary').textContent = servicesOnline ? window.__dashboardT('status.allOperational') : window.__dashboardT('status.problems');
+      setStatus('status-api', 'online', window.__dashboardT('status.online'));
+      setStatus('status-bot', status.botOnline ? 'online' : 'offline', window.__dashboardT(status.botOnline ? 'status.connected' : 'status.disconnected'));
+      setStatus('status-database', status.databaseReady ? 'online' : 'offline', window.__dashboardT(status.databaseReady ? 'status.operational' : 'status.unavailable'));
       setStatus('status-ping', status.ping == null ? 'offline' : 'online', status.ping == null ? 'N/D' : status.ping + ' ms');
-      document.getElementById('status-updated').textContent = 'Aggiornato alle ' + new Date(status.checkedAt).toLocaleTimeString('it-IT');
+      document.getElementById('status-updated').textContent = window.__dashboardT('status.updatedAt') + ' ' + new Date(status.checkedAt).toLocaleTimeString(document.documentElement.lang);
     } catch (error) {
       console.error('[status] aggiornamento non riuscito', error);
       markStatusUnavailable();
@@ -2872,6 +2996,7 @@ function renderDashboardContent(security = {}) {
   }
   if (${canViewOverview}) {
     loadStats(); loadStatus();
+    window.addEventListener('dashboard-language-changed', loadStatus);
     setInterval(loadStats, 10000);
     setInterval(loadStatus, 15000);
   }
@@ -2883,32 +3008,32 @@ function renderResourcesContent(canManageResources = false) {
   return `
   <section class="dashboard-hero public-landing-hero">
     <div class="hero-mark" aria-hidden="true">T</div>
-    <p class="hero-eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p>
-    <h2>Il tuo bot.<br><span>Sempre sotto controllo.</span></h2>
-    <p class="hero-description">Esplora i server Discord e le risorse della community da un unico punto.</p>
+    <p class="hero-eyebrow" data-i18n="hero.eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p>
+    <h2><span data-i18n="public.line1">Il tuo bot.</span><br><span data-i18n="public.line2">Sempre sotto controllo.</span></h2>
+    <p class="hero-description" data-i18n="public.description">Esplora i server Discord e le risorse della community da un unico punto.</p>
     <div class="hero-actions">
-      <a class="hero-button hero-button-primary" href="/auth/login">Accedi alla dashboard <span aria-hidden="true">→</span></a>
-      <a class="hero-button hero-button-quiet" href="#public-resources">Scopri le risorse <span aria-hidden="true">↓</span></a>
+      <a class="hero-button hero-button-primary" href="/auth/login"><span data-i18n="public.login">Accedi alla dashboard</span><span aria-hidden="true">→</span></a>
+      <a class="hero-button hero-button-quiet" href="#public-resources"><span data-i18n="public.explore">Scopri le risorse</span><span aria-hidden="true">↓</span></a>
     </div>
-    <div class="hero-status"><span class="status-led checking" id="public-status-led"></span><span id="public-status-summary" aria-live="polite">Verifica stato servizi...</span></div>
+    <div class="hero-status"><span class="status-led checking" id="public-status-led"></span><span id="public-status-summary" data-i18n="status.checking" data-i18n-runtime aria-live="polite">Verifica stato servizi...</span></div>
   </section>
   <section class="section status-panel public-status-panel" aria-labelledby="public-status-title">
     <div class="status-panel-heading">
-      <div><p class="hero-eyebrow">MONITORAGGIO LIVE</p><h2 id="public-status-title">Stato dei servizi</h2></div>
-      <span class="status-updated" id="public-status-updated">In attesa di aggiornamento</span>
+      <div><p class="hero-eyebrow" data-i18n="status.live">MONITORAGGIO LIVE</p><h2 id="public-status-title" data-i18n="status.title">Stato dei servizi</h2></div>
+      <span class="status-updated" id="public-status-updated" data-i18n="status.awaiting" data-i18n-runtime>In attesa di aggiornamento</span>
     </div>
     <div class="status-grid">
-      <div class="status-item"><span class="status-item-label">Dashboard API</span><strong class="status-value checking" id="public-status-api">Controllo...</strong></div>
-      <div class="status-item"><span class="status-item-label">Gateway Discord</span><strong class="status-value checking" id="public-status-gateway">Controllo...</strong></div>
-      <div class="status-item"><span class="status-item-label">Server Discord</span><strong class="status-value checking" id="public-status-guilds">Controllo...</strong></div>
-      <div class="status-item"><span class="status-item-label">Ping gateway</span><strong class="status-value checking" id="public-status-ping">Controllo...</strong></div>
+      <div class="status-item"><span class="status-item-label" data-i18n="status.api">Dashboard API</span><strong class="status-value checking" id="public-status-api" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+      <div class="status-item"><span class="status-item-label" data-i18n="status.gateway">Gateway Discord</span><strong class="status-value checking" id="public-status-gateway" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+      <div class="status-item"><span class="status-item-label" data-i18n="public.guilds">Server Discord</span><strong class="status-value checking" id="public-status-guilds" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
+      <div class="status-item"><span class="status-item-label" data-i18n="status.ping">Ping gateway</span><strong class="status-value checking" id="public-status-ping" data-i18n="status.checking" data-i18n-runtime>Controllo...</strong></div>
     </div>
   </section>
   <section id="public-resources">
     <div class="resources-section-heading">
-      <p class="hero-eyebrow">ESPLORA</p>
-      <h2>Resources</h2>
-      <p>Server Discord e risorse pubbliche della community.</p>
+      <p class="hero-eyebrow" data-i18n="public.exploreEyebrow">ESPLORA</p>
+      <h2 data-i18n="public.resources">Resources</h2>
+      <p data-i18n="public.resourcesDescription">Server Discord e risorse pubbliche della community.</p>
     </div>
     ${canManageResources ? `
     <form class="section resource-admin-form" id="resource-form">
@@ -2987,26 +3112,26 @@ function renderResourcesContent(canManageResources = false) {
       const apiOnline = health.status === 'ok';
       const gatewayOnline = Number.isFinite(health.ping);
       document.getElementById('public-status-led').className = 'status-led ' + (apiOnline ? 'online' : 'offline');
-      document.getElementById('public-status-summary').textContent = apiOnline ? 'Dashboard operativa' : 'Servizi non disponibili';
-      setPublicStatus('public-status-api', apiOnline ? 'online' : 'offline', apiOnline ? 'Online' : 'Non disponibile');
-      setPublicStatus('public-status-gateway', gatewayOnline ? 'online' : 'offline', gatewayOnline ? 'Connesso' : 'Non disponibile');
+      document.getElementById('public-status-summary').textContent = window.__dashboardT(apiOnline ? 'public.apiOperational' : 'public.servicesUnavailable');
+      setPublicStatus('public-status-api', apiOnline ? 'online' : 'offline', window.__dashboardT(apiOnline ? 'status.online' : 'status.unavailable'));
+      setPublicStatus('public-status-gateway', gatewayOnline ? 'online' : 'offline', window.__dashboardT(gatewayOnline ? 'status.connected' : 'status.unavailable'));
       setPublicStatus('public-status-guilds', apiOnline ? 'online' : 'offline',
-        Number.isFinite(health.guilds) ? health.guilds.toLocaleString('it-IT') : 'N/D');
+        Number.isFinite(health.guilds) ? health.guilds.toLocaleString(document.documentElement.lang) : 'N/D');
       setPublicStatus('public-status-ping', gatewayOnline ? 'online' : 'offline',
         gatewayOnline ? health.ping + ' ms' : 'N/D');
       const checkedAt = new Date(health.timestamp);
       document.getElementById('public-status-updated').textContent = Number.isNaN(checkedAt.getTime())
-        ? 'Aggiornamento live'
-        : 'Aggiornato alle ' + checkedAt.toLocaleTimeString('it-IT');
+        ? window.__dashboardT('public.updatedLive')
+        : window.__dashboardT('status.updatedAt') + ' ' + checkedAt.toLocaleTimeString(document.documentElement.lang);
     } catch (error) {
       console.error('[public status] aggiornamento non riuscito', error);
       document.getElementById('public-status-led').className = 'status-led offline';
-      document.getElementById('public-status-summary').textContent = 'Stato non disponibile';
-      setPublicStatus('public-status-api', 'offline', 'Non disponibile');
-      setPublicStatus('public-status-gateway', 'offline', 'Non disponibile');
+      document.getElementById('public-status-summary').textContent = window.__dashboardT('status.unavailable');
+      setPublicStatus('public-status-api', 'offline', window.__dashboardT('status.unavailable'));
+      setPublicStatus('public-status-gateway', 'offline', window.__dashboardT('status.unavailable'));
       setPublicStatus('public-status-guilds', 'offline', 'N/D');
       setPublicStatus('public-status-ping', 'offline', 'N/D');
-      document.getElementById('public-status-updated').textContent = 'Stato non disponibile';
+      document.getElementById('public-status-updated').textContent = window.__dashboardT('status.unavailable');
     }
   }
   async function loadResources() {
@@ -3203,6 +3328,7 @@ function renderResourcesContent(canManageResources = false) {
       button.disabled = false;
     }
   });
+  window.addEventListener('dashboard-language-changed', loadPublicStatus);
   loadPublicStatus();
   loadResources();
   </script>`;
