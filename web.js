@@ -595,7 +595,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       ['global_blacklist', ['/api/blacklist', '/api/export/blacklist']],
       ['tickets', ['/tickets', '/api/tickets', '/api/ticketpanel']],
       ['settings', ['/commands', '/config', '/api/commands', '/api/config', '/api/welcome']],
-      ['analytics', ['/charts', '/top', '/api/charts', '/api/top']],
+      ['analytics', ['/charts', '/top', '/staff-activity', '/api/charts', '/api/top', '/api/staff-activity']],
       ['communications', ['/messages', '/reminders', '/api/messages', '/api/reminders']],
       ['audit', ['/access-logs', '/api/access-logs', '/api/export/access-logs', '/api/export/full-backup']]
     ];
@@ -1172,6 +1172,56 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       const byMonth = storage.db.prepare(`SELECT substr(timestamp,1,7) as month, COUNT(*) as c FROM mod_logs WHERE 1=1${scope.sql} GROUP BY month ORDER BY month DESC LIMIT 12`).all(...scope.params);
       res.json({ moderators, targets, types, byMonth });
     } catch (e) { log.err('api/top', e); res.json({ moderators: [], targets: [], types: [], byMonth: [] }); }
+  });
+
+  app.get('/api/staff-activity', requireAuth, async (req, res) => {
+    if (!req.dashboardAccess.permissions.has('analytics')) {
+      return res.status(403).json({ error: 'Non hai i permessi per visualizzare le attività staff' });
+    }
+    const parsedRange = z.enum(['lifetime', '14d', '7d']).safeParse(req.query.range || 'lifetime');
+    if (!parsedRange.success) return res.status(400).json({ error: 'Intervallo non valido' });
+    try {
+      const allowed = await allowedGuildIds(req.session.user.id, 'analytics');
+      const scope = logScope(req.session.user.id, allowed);
+      const range = parsedRange.data;
+      const cutoff = range === 'lifetime'
+        ? null
+        : new Date(Date.now() - (range === '14d' ? 14 : 7) * 24 * 60 * 60 * 1000).toISOString();
+      const timeSql = cutoff ? ' AND timestamp >= ?' : '';
+      const where = `WHERE moderator IS NOT NULL AND moderator != 'Sistema Automatico'${scope.sql}${timeSql}`;
+      const params = cutoff ? [...scope.params, cutoff] : scope.params;
+      const activityFields = `
+        SUM(CASE WHEN lower(type) LIKE '%ticket claim%' THEN 1 ELSE 0 END) AS tickets_claimed,
+        SUM(CASE WHEN lower(type) LIKE '%ticket chiuso%' THEN 1 ELSE 0 END) AS tickets_closed,
+        SUM(CASE WHEN lower(type) LIKE '%ticket aperto%' THEN 1 ELSE 0 END) AS tickets_opened,
+        SUM(CASE WHEN lower(type) LIKE '%ban%' AND lower(type) NOT LIKE '%unban%' THEN 1 ELSE 0 END) AS bans_issued,
+        SUM(CASE WHEN lower(type) LIKE '%kick%' THEN 1 ELSE 0 END) AS kicks,
+        SUM(CASE WHEN lower(type) LIKE '%ruolo%' OR lower(type) LIKE '%role%' THEN 1 ELSE 0 END) AS role_changes,
+        SUM(CASE WHEN lower(type) IN ('clear', 'purge') THEN 1 ELSE 0 END) AS messages_cleared,
+        SUM(CASE
+          WHEN lower(type) LIKE '%ticket claim%' OR lower(type) LIKE '%ticket chiuso%' OR lower(type) LIKE '%ticket aperto%'
+            OR (lower(type) LIKE '%ban%' AND lower(type) NOT LIKE '%unban%')
+            OR lower(type) LIKE '%kick%'
+            OR lower(type) LIKE '%ruolo%' OR lower(type) LIKE '%role%'
+            OR lower(type) IN ('clear', 'purge')
+          THEN 0 ELSE 1
+        END) AS other_actions,
+        COUNT(*) AS total_actions
+      `;
+      const totals = storage.db.prepare(`SELECT ${activityFields} FROM mod_logs ${where}`).get(...params);
+      const staff = storage.db.prepare(`
+        SELECT moderator AS staff, ${activityFields}
+        FROM mod_logs ${where}
+        GROUP BY moderator
+        ORDER BY total_actions DESC, moderator COLLATE NOCASE
+        LIMIT 100
+      `).all(...params);
+      res.json({
+        range,
+        totals: Object.fromEntries(Object.entries(totals || {}).map(([key, value]) => [key, Number(value || 0)])),
+        staff: staff.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, key === 'staff' ? value : Number(value || 0)])))
+      });
+    } catch (e) { apiError(res, e, 'Impossibile caricare le attività staff'); }
   });
 
   app.get('/api/guilds', requireAuth, async (req, res) => {
@@ -1901,6 +1951,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/config', requireAuth, pageHandler('config'));
   app.get('/charts', requireAuth, pageHandler('charts'));
   app.get('/top', requireAuth, pageHandler('top'));
+  app.get('/staff-activity', requireAuth, pageHandler('staffActivity'));
   app.get('/user/:userId', requireAuth, (req, res, next) => {
     if (!/^\d{17,20}$/.test(req.params.userId)) return res.status(400).send('ID non valido');
     pageHandler('user', r => ({ userId: r.params.userId }))(req, res, next);
@@ -1959,6 +2010,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     config: 'Configurazione',
     charts: 'Grafici',
     top: 'Classifiche',
+    staffActivity: 'Attività staff',
     user: 'Profilo utente',
     search: 'Ricerca',
     accesslogs: 'Log accessi',
@@ -1972,6 +2024,7 @@ function renderLayout(user, page, params = {}, security = {}) {
   const navSections = [
     { label: 'Workspace', items: [
       { href: '/dashboard', page: 'dashboard', feature: 'dashboard', icon: '◈', label: 'Dashboard' },
+      { href: '/staff-activity', page: 'staffActivity', feature: 'analytics', icon: '📊', label: 'Attività staff' },
       { href: '/charts', page: 'charts', feature: 'analytics', icon: '📈', label: 'Grafici' },
       { href: '/top', page: 'top', feature: 'analytics', icon: '🏆', label: 'Top' },
       { href: '/', page: 'resources', feature: 'resources', icon: '🔗', label: 'Resources' }
@@ -2019,8 +2072,8 @@ function renderLayout(user, page, params = {}, security = {}) {
       `<a href="${item.href}" class="${page === item.page ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${item.icon}</span><span data-i18n="nav.${item.page}">${item.label}</span></a>`
     ).join('')}`;
   }).join('');
-  const primaryNavLabels = { dashboard: 'Home', modlogs: 'Mod Logs', tickets: 'Ticket', config: 'Config', charts: 'Grafici', resources: 'Risorse' };
-  const primaryNavigation = ['dashboard', 'modlogs', 'tickets', 'config', 'charts', 'resources']
+  const primaryNavLabels = { dashboard: 'Home', modlogs: 'Mod Logs', tickets: 'Ticket', config: 'Config', charts: 'Grafici', resources: 'Risorse', staffActivity: 'Attività staff' };
+  const primaryNavigation = ['dashboard', 'staffActivity', 'modlogs', 'tickets', 'config', 'charts', 'resources']
     .map(navPage => navItems.find(item => item.page === navPage))
     .filter(Boolean)
     .map(item => `<a href="${item.href}" class="${page === item.page ? 'active' : ''}" data-i18n="nav.${item.page}">${primaryNavLabels[item.page]}</a>`)
@@ -2044,6 +2097,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     config: () => renderConfigContent(),
     charts: () => renderChartsContent(),
     top: () => renderTopContent(),
+    staffActivity: () => renderStaffActivityContent(security),
     user: () => renderUserContent(params.userId),
     search: () => renderSearchContent(params.q || ''),
     accesslogs: () => renderAccessLogsContent(),
@@ -2065,12 +2119,12 @@ function renderLayout(user, page, params = {}, security = {}) {
   const dashboardTranslations = {
     it: {
       'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Ticket', 'nav.config': 'Config',
-      'nav.charts': 'Grafici', 'nav.resources': 'Risorse', 'nav.top': 'Classifiche', 'nav.search': 'Ricerca',
+      'nav.charts': 'Grafici', 'nav.resources': 'Risorse', 'nav.top': 'Classifiche', 'nav.staffActivity': 'Attività staff', 'nav.search': 'Ricerca',
       'nav.notes': 'Note', 'nav.userActions': 'Gestione Utenti', 'nav.accesslogs': 'Accessi',
       'nav.commands': 'Comandi', 'nav.reminders': 'Reminder', 'nav.messages': 'Messaggi', 'nav.permissions': 'Permessi',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderazione', 'section.bot': 'Bot', 'section.admin': 'Amministrazione',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Note', 'page.tickets': 'Ticket',
-      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.charts': 'Grafici', 'page.top': 'Classifiche',
+      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.charts': 'Grafici', 'page.top': 'Classifiche', 'page.staffActivity': 'Attività staff',
       'page.user': 'Profilo utente', 'page.search': 'Ricerca', 'page.accesslogs': 'Log accessi', 'page.messages': 'Messaggi',
       'page.userActions': 'Gestione utenti', 'page.reminders': 'Reminder', 'page.permissions': 'Permessi dashboard', 'page.resources': 'Risorse',
       'ui.changeLanguage': 'Cambia lingua', 'ui.openTools': 'Apri tutti gli strumenti', 'ui.closeTools': 'Chiudi navigazione',
@@ -2094,6 +2148,15 @@ function renderLayout(user, page, params = {}, security = {}) {
       'blacklist.userId': 'ID utente (17-20 cifre)', 'blacklist.username': 'Nome utente', 'blacklist.reason': 'Motivo',
       'blacklist.add': 'Aggiungi', 'blacklist.title': 'Blacklist globale', 'blacklist.export': 'Esporta CSV',
       'blacklist.deleteSelected': 'Elimina selezionati', 'blacklist.loading': 'Caricamento...',
+      'staff.adminPanel': 'PANNELLO AMMINISTRATIVO', 'staff.subtitle': 'Attività staff contenute nei log conservati dal bot.',
+      'staff.adminNav': 'Sezioni amministrative', 'staff.rangeLabel': 'Intervallo attività',
+      'staff.ticketsTab': 'Ticket', 'staff.activityTab': 'Attività staff', 'staff.analyticsTab': 'Classifiche',
+      'staff.title': 'Attività staff', 'staff.lifetime': 'Sempre', 'staff.last14': 'Ultimi 14 giorni', 'staff.last7': 'Ultimi 7 giorni',
+      'staff.values': 'Riepilogo attività', 'staff.staff': 'Staff', 'staff.claimed': 'Ticket presi',
+      'staff.closed': 'Ticket chiusi', 'staff.opened': 'Ticket aperti', 'staff.bans': 'Ban emessi',
+      'staff.kicks': 'Kick', 'staff.roles': 'Modifiche ruoli', 'staff.messages': 'Messaggi eliminati',
+      'staff.other': 'Altre azioni', 'staff.total': 'Azioni totali', 'staff.empty': 'Nessuna attività registrata in questo intervallo.',
+      'staff.loading': 'Caricamento attività...', 'staff.error': 'Impossibile caricare le attività staff.',
       'stats.logs': 'Log Totali', 'stats.blacklist': 'Blacklist', 'stats.guilds': 'Server gestiti', 'stats.ping': 'Ping',
       'stats.uptime': 'Uptime', 'stats.tickets': 'Ticket Aperti', 'stats.transcripts': 'Transcripts',
       'stats.notes': 'Note', 'stats.reminders': 'Reminder',
@@ -2106,12 +2169,12 @@ function renderLayout(user, page, params = {}, security = {}) {
     },
     en: {
       'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Tickets', 'nav.config': 'Settings',
-      'nav.charts': 'Analytics', 'nav.resources': 'Resources', 'nav.top': 'Leaderboards', 'nav.search': 'Search',
+      'nav.charts': 'Analytics', 'nav.resources': 'Resources', 'nav.top': 'Leaderboards', 'nav.staffActivity': 'Staff Activity', 'nav.search': 'Search',
       'nav.notes': 'Notes', 'nav.userActions': 'User Tools', 'nav.accesslogs': 'Access Logs',
       'nav.commands': 'Commands', 'nav.reminders': 'Reminders', 'nav.messages': 'Messages', 'nav.permissions': 'Permissions',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderation', 'section.bot': 'Bot', 'section.admin': 'Administration',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Notes', 'page.tickets': 'Tickets',
-      'page.commands': 'Commands', 'page.config': 'Settings', 'page.charts': 'Analytics', 'page.top': 'Leaderboards',
+      'page.commands': 'Commands', 'page.config': 'Settings', 'page.charts': 'Analytics', 'page.top': 'Leaderboards', 'page.staffActivity': 'Staff Activity',
       'page.user': 'User profile', 'page.search': 'Search', 'page.accesslogs': 'Access logs', 'page.messages': 'Messages',
       'page.userActions': 'User tools', 'page.reminders': 'Reminders', 'page.permissions': 'Dashboard permissions', 'page.resources': 'Resources',
       'ui.changeLanguage': 'Change language', 'ui.openTools': 'Open all tools', 'ui.closeTools': 'Close navigation',
@@ -2135,6 +2198,15 @@ function renderLayout(user, page, params = {}, security = {}) {
       'blacklist.userId': 'User ID (17-20 digits)', 'blacklist.username': 'Username', 'blacklist.reason': 'Reason',
       'blacklist.add': 'Add', 'blacklist.title': 'Global blacklist', 'blacklist.export': 'Export CSV',
       'blacklist.deleteSelected': 'Remove selected', 'blacklist.loading': 'Loading...',
+      'staff.adminPanel': 'ADMIN PANEL', 'staff.subtitle': 'Staff activity contained in the bot’s retained logs.',
+      'staff.adminNav': 'Administrative sections', 'staff.rangeLabel': 'Activity range',
+      'staff.ticketsTab': 'Tickets', 'staff.activityTab': 'Staff Activity', 'staff.analyticsTab': 'Leaderboards',
+      'staff.title': 'Staff Activity', 'staff.lifetime': 'Lifetime', 'staff.last14': 'Last 14 days', 'staff.last7': 'Last 7 days',
+      'staff.values': 'Activity summary', 'staff.staff': 'Staff', 'staff.claimed': 'Tickets claimed',
+      'staff.closed': 'Tickets closed', 'staff.opened': 'Tickets opened', 'staff.bans': 'Bans issued',
+      'staff.kicks': 'Kicks', 'staff.roles': 'Role changes', 'staff.messages': 'Messages cleared',
+      'staff.other': 'Other actions', 'staff.total': 'Total actions', 'staff.empty': 'No activity recorded in this time range.',
+      'staff.loading': 'Loading activity...', 'staff.error': 'Could not load staff activity.',
       'stats.logs': 'Total Logs', 'stats.blacklist': 'Blacklist', 'stats.guilds': 'Managed servers', 'stats.ping': 'Ping',
       'stats.uptime': 'Uptime', 'stats.tickets': 'Open tickets', 'stats.transcripts': 'Transcripts',
       'stats.notes': 'Notes', 'stats.reminders': 'Reminders',
@@ -2731,7 +2803,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       </div>
     </header>
     <div class="content-area">
-      ${page === 'dashboard' || page === 'resources' ? `<h1 class="sr-only" data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1>` : `<div class="page-heading route-heading"><p class="eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p><h1 data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1></div>`}
+      ${page === 'dashboard' || page === 'resources' || page === 'staffActivity' ? `<h1 class="sr-only" data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1>` : `<div class="page-heading route-heading"><p class="eyebrow">TOMMY UTILITIES · BOT CONTROL CENTER</p><h1 data-i18n="page.${page}">${escapeHtml(pageTitle)}</h1></div>`}
       ${body}
     </div>
   </main>
@@ -4147,6 +4219,177 @@ function renderConfigContent() {
     else { const d = await res.json().catch(() => ({})); alert('❌ ' + (d.error || 'Errore')); }
   }
   loadGuilds();
+  </script>`;
+}
+
+function renderStaffActivityContent(security = {}) {
+  const permissions = new Set(security.permissions || []);
+  return `
+  <section class="staff-admin-heading">
+    <div>
+      <h2 data-i18n="staff.adminPanel">PANNELLO AMMINISTRATIVO</h2>
+      <p data-i18n="staff.subtitle">Attività registrate del team, basate sui log reali del bot.</p>
+    </div>
+  </section>
+  <nav class="staff-tabs" aria-label="Sezioni amministrative" data-i18n-aria="staff.adminNav">
+    ${permissions.has('tickets') ? '<a href="/tickets"><span aria-hidden="true">▧</span><span data-i18n="staff.ticketsTab">Ticket</span></a>' : ''}
+    <a class="active" href="/staff-activity" aria-current="page"><span aria-hidden="true">⌁</span><span data-i18n="staff.activityTab">Attività staff</span></a>
+    <a href="/top"><span aria-hidden="true">♧</span><span data-i18n="staff.analyticsTab">Classifiche</span></a>
+  </nav>
+  <section class="staff-activity-section">
+    <div class="staff-activity-toolbar">
+      <h2><span aria-hidden="true">⌁</span> <span data-i18n="staff.title">Attività staff</span></h2>
+      <div class="staff-range-switch" role="group" aria-label="Intervallo attività" data-i18n-aria="staff.rangeLabel">
+        <button type="button" class="active" data-range="lifetime" aria-pressed="true" data-i18n="staff.lifetime">Sempre</button>
+        <button type="button" data-range="14d" aria-pressed="false" data-i18n="staff.last14">Ultimi 14 giorni</button>
+        <button type="button" data-range="7d" aria-pressed="false" data-i18n="staff.last7">Ultimi 7 giorni</button>
+      </div>
+    </div>
+    <div class="staff-activity-grid">
+      <section class="section staff-table-card">
+        <div class="staff-table-wrap">
+          <table class="staff-activity-table">
+            <thead><tr>
+              <th data-i18n="staff.staff">Staff</th>
+              <th data-i18n="staff.claimed">Ticket presi</th>
+              <th data-i18n="staff.opened">Ticket aperti</th>
+              <th data-i18n="staff.closed">Ticket chiusi</th>
+              <th data-i18n="staff.bans">Ban emessi</th>
+              <th data-i18n="staff.kicks">Kick</th>
+              <th data-i18n="staff.roles">Modifiche ruoli</th>
+              <th data-i18n="staff.messages">Messaggi eliminati</th>
+              <th data-i18n="staff.other">Altre azioni</th>
+              <th data-i18n="staff.total">Azioni totali</th>
+            </tr></thead>
+            <tbody id="staff-activity-body"><tr><td colspan="10" class="staff-empty" data-i18n="staff.loading">Caricamento attività...</td></tr></tbody>
+          </table>
+        </div>
+        <p class="staff-error" id="staff-activity-error" role="status" hidden></p>
+      </section>
+      <aside class="section staff-values-card">
+        <h3 data-i18n="staff.values">Riepilogo attività</h3>
+        <dl>
+          <div><dt data-i18n="staff.claimed">Ticket presi</dt><dd id="staff-total-claimed">—</dd></div>
+          <div><dt data-i18n="staff.opened">Ticket aperti</dt><dd id="staff-total-opened">—</dd></div>
+          <div><dt data-i18n="staff.closed">Ticket chiusi</dt><dd id="staff-total-closed">—</dd></div>
+          <div><dt data-i18n="staff.bans">Ban emessi</dt><dd id="staff-total-bans">—</dd></div>
+          <div><dt data-i18n="staff.kicks">Kick</dt><dd id="staff-total-kicks">—</dd></div>
+          <div><dt data-i18n="staff.roles">Modifiche ruoli</dt><dd id="staff-total-roles">—</dd></div>
+          <div><dt data-i18n="staff.messages">Messaggi eliminati</dt><dd id="staff-total-messages">—</dd></div>
+          <div><dt data-i18n="staff.other">Altre azioni</dt><dd id="staff-total-other">—</dd></div>
+          <div class="staff-total-row"><dt data-i18n="staff.total">Azioni totali</dt><dd id="staff-total-actions">—</dd></div>
+        </dl>
+      </aside>
+    </div>
+  </section>
+  <style>
+    .staff-admin-heading { display:flex; align-items:flex-end; justify-content:space-between; margin:0 0 30px; }
+    .staff-admin-heading h2 { color:#f4f2ee; font-size:clamp(28px,3vw,36px); font-weight:800; letter-spacing:-.05em; }
+    .staff-admin-heading p { margin-top:2px; color:#85827c; font-size:13px; }
+    .staff-tabs { display:flex; align-items:center; gap:5px; margin-bottom:31px; padding:4px; border:1px solid rgba(190,164,111,.11); border-radius:12px; background:#141413; }
+    .staff-tabs a { display:inline-flex; min-height:36px; align-items:center; gap:9px; padding:8px 13px; border-radius:9px; color:#898780; font-size:12px; font-weight:650; }
+    .staff-tabs a:hover { background:rgba(255,255,255,.04); color:#eeeae2; }
+    .staff-tabs a.active { background:#f3f2ef; color:#151513; }
+    .staff-activity-toolbar { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:19px; }
+    .staff-activity-toolbar h2 { display:flex; align-items:center; gap:8px; margin:0; color:#f1efea; font-size:16px; }
+    .staff-activity-toolbar h2 span:first-child { color:#d5b45e; font-size:20px; }
+    .staff-range-switch { display:flex; gap:3px; padding:4px; border:1px solid rgba(190,164,111,.11); border-radius:10px; background:#141413; }
+    .staff-range-switch button { min-height:30px; padding:6px 11px; border:0; border-radius:7px; background:transparent; color:#898780; box-shadow:none; font-size:10px; }
+    .staff-range-switch button.active { background:#f2f1ee; color:#141412; }
+    .staff-activity-grid { display:grid; grid-template-columns:minmax(0,1fr) 256px; align-items:start; gap:16px; }
+    .staff-table-card { min-width:0; margin:0; padding:12px 15px; overflow:hidden; }
+    .staff-table-wrap { overflow:auto; }
+    .staff-activity-table { min-width:970px; }
+    .staff-activity-table th { padding:13px 10px 11px; color:#767b84; font-size:10px; letter-spacing:0; text-transform:none; white-space:nowrap; }
+    .staff-activity-table td { padding:11px 10px; color:#e0e0e0; font-size:12px; white-space:nowrap; }
+    .staff-activity-table td:not(:first-child) { color:#d6d1c5; font-variant-numeric:tabular-nums; }
+    .staff-activity-table tbody tr:hover td { background:rgba(211,169,79,.04); }
+    .staff-activity-table td:first-child { min-width:138px; }
+    .staff-person { display:flex; align-items:center; gap:9px; }
+    .staff-avatar { display:grid; width:24px; height:24px; flex:0 0 24px; place-items:center; border:1px solid rgba(190,164,111,.2); border-radius:50%; background:#262522; color:#e0c779; font-size:10px; font-weight:750; }
+    .staff-empty { padding:25px 10px; color:#92908a; text-align:center; }
+    .staff-error { margin:10px 0 0; color:#f17886; font-size:12px; }
+    .staff-values-card { position:sticky; top:92px; margin:0; padding:18px; }
+    .staff-values-card h3 { margin:0 0 13px; color:#9b978f; font-size:10px; font-weight:750; letter-spacing:.08em; text-transform:uppercase; }
+    .staff-values-card dl { display:grid; gap:9px; }
+    .staff-values-card dl div { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:11px; }
+    .staff-values-card dt { color:#c1bdb4; }
+    .staff-values-card dd { color:#f0eee8; font-variant-numeric:tabular-nums; font-weight:750; }
+    .staff-values-card .staff-total-row { margin-top:4px; padding-top:10px; border-top:1px solid rgba(190,164,111,.14); }
+    .staff-values-card .staff-total-row dd { color:#e4bd5d; }
+    @media(max-width:980px) { .staff-activity-grid { grid-template-columns:1fr; } .staff-values-card { position:static; } }
+    @media(max-width:600px) {
+      .staff-admin-heading { margin-bottom:22px; }
+      .staff-tabs { overflow:auto; white-space:nowrap; }
+      .staff-activity-toolbar { align-items:flex-start; flex-direction:column; }
+      .staff-range-switch { width:100%; }
+      .staff-range-switch button { flex:1; padding-right:5px; padding-left:5px; }
+    }
+  </style>
+  <script>
+  (function () {
+    const body = document.getElementById('staff-activity-body');
+    const errorEl = document.getElementById('staff-activity-error');
+    const rangeButtons = Array.from(document.querySelectorAll('.staff-range-switch [data-range]'));
+    let activeRange = 'lifetime';
+    const columns = [
+      ['tickets_claimed', 'staff-total-claimed'],
+      ['tickets_opened', 'staff-total-opened'],
+      ['tickets_closed', 'staff-total-closed'],
+      ['bans_issued', 'staff-total-bans'],
+      ['kicks', 'staff-total-kicks'],
+      ['role_changes', 'staff-total-roles'],
+      ['messages_cleared', 'staff-total-messages'],
+      ['other_actions', 'staff-total-other'],
+      ['total_actions', 'staff-total-actions']
+    ];
+    function escapeActivity(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[character]));
+    }
+    function formatCount(value) {
+      return Number(value || 0).toLocaleString(document.documentElement.lang);
+    }
+    function setRange(range) {
+      activeRange = range;
+      rangeButtons.forEach(button => {
+        const selected = button.dataset.range === range;
+        button.classList.toggle('active', selected);
+        button.setAttribute('aria-pressed', String(selected));
+      });
+    }
+    async function loadStaffActivity() {
+      errorEl.hidden = true;
+      body.innerHTML = '<tr><td colspan="10" class="staff-empty">' + escapeActivity(window.__dashboardT('staff.loading')) + '</td></tr>';
+      try {
+        const response = await apiFetch('/api/staff-activity?range=' + encodeURIComponent(activeRange));
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || window.__dashboardT('staff.error'));
+        if (!Array.isArray(data.staff) || !data.totals) throw new Error(window.__dashboardT('staff.error'));
+        body.innerHTML = data.staff.length ? data.staff.map(member => {
+          const staffName = String(member.staff || 'N/D');
+          return '<tr><td><span class="staff-person"><span class="staff-avatar" aria-hidden="true">' +
+            escapeActivity(staffName.trim().charAt(0).toUpperCase() || '?') + '</span><span>' + escapeActivity(staffName) + '</span></span></td>' +
+            columns.map(([field]) => '<td>' + formatCount(member[field]) + '</td>').join('') + '</tr>';
+        }).join('') : '<tr><td colspan="10" class="staff-empty">' + escapeActivity(window.__dashboardT('staff.empty')) + '</td></tr>';
+        columns.forEach(([field, elementId]) => {
+          if (elementId) document.getElementById(elementId).textContent = formatCount(data.totals[field]);
+        });
+      } catch (error) {
+        console.error('[staff activity] caricamento non riuscito', error);
+        body.innerHTML = '<tr><td colspan="10" class="staff-empty">' + escapeActivity(window.__dashboardT('staff.error')) + '</td></tr>';
+        errorEl.textContent = error.message || window.__dashboardT('staff.error');
+        errorEl.hidden = false;
+      }
+    }
+    rangeButtons.forEach(button => button.addEventListener('click', () => {
+      setRange(button.dataset.range);
+      loadStaffActivity();
+    }));
+    window.addEventListener('dashboard-language-changed', loadStaffActivity);
+    loadStaffActivity();
+  })();
   </script>`;
 }
 
