@@ -755,13 +755,23 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       const hasModeration = req.dashboardAccess.permissions.has('moderation');
       const hasTickets = req.dashboardAccess.permissions.has('tickets');
       const hasCommunications = req.dashboardAccess.permissions.has('communications');
+      const overviewGuilds = await allowedGuildIds(userId, 'overview');
+      const selectedGuildId = typeof req.query.guildId === 'string' ? req.query.guildId : '';
+      if (selectedGuildId && !overviewGuilds.has(selectedGuildId)) {
+        return res.status(403).json({ error: 'Non hai accesso a questo server' });
+      }
       const moderationGuilds = hasModeration ? await allowedGuildIds(userId, 'moderation') : new Set();
       const ticketGuilds = hasTickets ? await allowedGuildIds(userId, 'tickets') : new Set();
       const communicationGuilds = hasCommunications ? await allowedGuildIds(userId, 'communications') : new Set();
-      const overviewGuilds = await allowedGuildIds(userId, 'overview');
+      const scopeForSelection = guilds => selectedGuildId
+        ? (guilds.has(selectedGuildId) ? new Set([selectedGuildId]) : new Set())
+        : guilds;
+      const selectedModerationGuilds = scopeForSelection(moderationGuilds);
+      const selectedTicketGuilds = scopeForSelection(ticketGuilds);
+      const selectedCommunicationGuilds = scopeForSelection(communicationGuilds);
       let ticketsCount = 0;
       for (const guild of client.guilds.cache.values()) {
-        if (!ticketGuilds.has(guild.id)) continue;
+        if (!selectedTicketGuilds.has(guild.id)) continue;
         for (const ch of guild.channels.cache.values()) {
           if (ch.name && ch.name.startsWith('ticket-')) ticketsCount++;
         }
@@ -769,30 +779,48 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       let notesCount = 0, transcriptsCount = 0, remindersCount = 0;
       try {
         const perGuild = storage.db.prepare('SELECT guild_id, COUNT(*) AS c FROM member_notes GROUP BY guild_id').all();
-        notesCount = perGuild.filter(r => moderationGuilds.has(r.guild_id)).reduce((sum, r) => sum + r.c, 0);
+        notesCount = perGuild.filter(r => selectedModerationGuilds.has(r.guild_id)).reduce((sum, r) => sum + r.c, 0);
       } catch {}
-      try { transcriptsCount = countWhereGuilds('ticket_transcripts', ticketGuilds, userId); } catch {}
-      try { remindersCount = countWhereGuilds('reminders', communicationGuilds, userId); } catch {}
-      const logCount = hasModeration
-        ? (isEnvAdmin(userId) ? s.total : countWhereGuilds('mod_logs', moderationGuilds, userId))
-        : null;
-      const byType = hasModeration
-        ? (isEnvAdmin(userId)
-          ? s.byType
-          : (() => {
-            const scope = logScope(userId, moderationGuilds);
-            return storage.db.prepare(`SELECT type, COUNT(*) AS c FROM mod_logs WHERE 1=1${scope.sql} GROUP BY type`).all(...scope.params);
-          })())
-        : [];
+      const countSelectedGuild = (table, guilds) => {
+        if (!selectedGuildId) return countWhereGuilds(table, guilds, userId);
+        if (!guilds.has(selectedGuildId)) return 0;
+        return storage.db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE guild_id = ?`).get(selectedGuildId)?.c || 0;
+      };
+      try { transcriptsCount = countSelectedGuild('ticket_transcripts', selectedTicketGuilds); } catch {}
+      try { remindersCount = countSelectedGuild('reminders', selectedCommunicationGuilds); } catch {}
+      let logCount = null;
+      let byType = [];
+      if (hasModeration) {
+        if (selectedGuildId) {
+          if (selectedModerationGuilds.has(selectedGuildId)) {
+            const scope = { sql: ' AND guild_id = ?', params: [selectedGuildId] };
+            logCount = storage.db.prepare(`SELECT COUNT(*) AS c FROM mod_logs WHERE 1=1${scope.sql}`).get(...scope.params)?.c || 0;
+            byType = storage.db.prepare(`SELECT type, COUNT(*) AS c FROM mod_logs WHERE 1=1${scope.sql} GROUP BY type`).all(...scope.params);
+          }
+        } else {
+          logCount = isEnvAdmin(userId) ? s.total : countWhereGuilds('mod_logs', moderationGuilds, userId);
+          byType = isEnvAdmin(userId)
+            ? s.byType
+            : (() => {
+              const scope = logScope(userId, moderationGuilds);
+              return storage.db.prepare(`SELECT type, COUNT(*) AS c FROM mod_logs WHERE 1=1${scope.sql} GROUP BY type`).all(...scope.params);
+            })();
+        }
+      }
       res.json({
         logs: logCount,
         blacklist: canViewGlobalBlacklist ? s.blacklist : null,
         guilds: overviewGuilds.size, ping: client.ws.ping,
+        serverOptions: [...overviewGuilds]
+          .map(id => client.guilds.cache.get(id))
+          .filter(Boolean)
+          .map(guild => ({ id: guild.id, name: guild.name }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
         uptime: Math.floor((Date.now() - botStartTime) / 1000), byType,
-        tickets: hasTickets ? ticketsCount : null,
-        notes: hasModeration ? notesCount : null,
-        transcripts: hasTickets ? transcriptsCount : null,
-        reminders: hasCommunications ? remindersCount : null
+        tickets: hasTickets && (!selectedGuildId || selectedTicketGuilds.has(selectedGuildId)) ? ticketsCount : null,
+        notes: hasModeration && (!selectedGuildId || selectedModerationGuilds.has(selectedGuildId)) ? notesCount : null,
+        transcripts: hasTickets && (!selectedGuildId || selectedTicketGuilds.has(selectedGuildId)) ? transcriptsCount : null,
+        reminders: hasCommunications && (!selectedGuildId || selectedCommunicationGuilds.has(selectedGuildId)) ? remindersCount : null
       });
     } catch (e) { apiError(res, e, 'Errore statistiche'); }
   });
@@ -1848,7 +1876,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
         const member = await guild.members.fetch(userId).catch(() => null);
         if (member) memberships.push({ guildId: guild.id, guildName: guild.name, joinedAt: member.joinedAt, roles: member.roles.cache.filter(r => r.name !== '@everyone').map(r => r.name) });
       }
-      res.json({ id: user.id, username: user.username, tag: user.tag, bot: user.bot, avatar: user.displayAvatarURL({ size: 128 }), createdAt: user.createdAt, memberships });
+      res.json({ id: user.id, username: user.username, globalName: user.globalName, tag: user.tag, bot: user.bot, avatar: user.displayAvatarURL({ size: 128 }), createdAt: user.createdAt, memberships });
     } catch (e) { apiError(res, e, 'Errore lookup utente'); }
   });
 
@@ -2115,9 +2143,9 @@ function renderLayout(user, page, params = {}, security = {}) {
         item.feature === 'dashboard' ? canViewDashboard : permissions.has(item.feature)
     );
     if (!items.length) return '';
-    return `<div class="nav-label" data-i18n="${navSectionI18n[section.label]}">${section.label}</div>${items.map(item =>
+    return `<div class="nav-group"><div class="nav-label" data-i18n="${navSectionI18n[section.label]}">${section.label}</div>${items.map(item =>
       `<a href="${item.href}" class="${page === item.page ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${item.icon}</span><span data-i18n="nav.${item.page}">${item.label}</span></a>`
-    ).join('')}`;
+    ).join('')}</div>`;
   }).join('');
   const primaryNavLabels = { dashboard: 'Home', modlogs: 'Mod Logs', tickets: 'Ticket', config: 'Config', charts: 'Grafici', resources: 'Risorse', staffActivity: 'Attività staff' };
   const primaryNavigation = ['dashboard', 'staffActivity', 'modlogs', 'tickets', 'config', 'charts', 'resources']
@@ -2178,6 +2206,12 @@ function renderLayout(user, page, params = {}, security = {}) {
       'ui.tools': 'Strumenti', 'ui.openAccount': 'Apri menu account', 'ui.login': 'Accedi',
       'ui.staffTools': 'Strumenti staff', 'ui.shortcuts': 'Scorciatoie', 'ui.globalLogout': 'Logout globale', 'ui.logout': 'Logout',
       'search.placeholder': 'Cerca utente, motivo, moderatore...', 'search.submit': 'Cerca',
+      'search.toolsPlaceholder': 'Cerca strumenti...', 'search.toolsEmpty': 'Nessuno strumento trovato.',
+      'dashboard.server': 'Server selezionato', 'dashboard.allServers': 'Tutti i server',
+      'user.profile': 'Profilo membro', 'user.roles': 'Ruoli nei server accessibili',
+      'user.accountCreated': 'Account creato', 'user.joinedServer': 'Entrato nel server',
+      'user.noRoles': 'Nessun ruolo o server condiviso disponibile.',
+      'user.profileLoading': 'Caricamento profilo...', 'user.profileFailed': 'Impossibile caricare il profilo.',
       'hero.eyebrow': 'TOMMY UTILITIES · BOT CONTROL CENTER', 'hero.line1': 'Tutto il tuo server.',
       'hero.line2': 'A portata di mano.', 'hero.description': 'Monitora l’operatività e gestisci le attività del tuo server da un unico pannello.',
       'hero.moderation': 'Apri moderazione', 'hero.manageTickets': 'Gestisci ticket', 'hero.settings': 'Configurazione',
@@ -2228,6 +2262,12 @@ function renderLayout(user, page, params = {}, security = {}) {
       'ui.tools': 'Tools', 'ui.openAccount': 'Open account menu', 'ui.login': 'Log in',
       'ui.staffTools': 'Staff tools', 'ui.shortcuts': 'Shortcuts', 'ui.globalLogout': 'Log out everywhere', 'ui.logout': 'Log out',
       'search.placeholder': 'Search users, reasons, moderators...', 'search.submit': 'Search',
+      'search.toolsPlaceholder': 'Search tools...', 'search.toolsEmpty': 'No matching tools.',
+      'dashboard.server': 'Selected server', 'dashboard.allServers': 'All servers',
+      'user.profile': 'Member profile', 'user.roles': 'Roles in accessible servers',
+      'user.accountCreated': 'Account created', 'user.joinedServer': 'Joined server',
+      'user.noRoles': 'No shared servers or roles available.',
+      'user.profileLoading': 'Loading profile...', 'user.profileFailed': 'Could not load the profile.',
       'hero.eyebrow': 'TOMMY UTILITIES · BOT CONTROL CENTER', 'hero.line1': 'Your whole server.',
       'hero.line2': 'At your fingertips.', 'hero.description': 'Monitor operations and manage your server from one control panel.',
       'hero.moderation': 'Open moderation', 'hero.manageTickets': 'Manage tickets', 'hero.settings': 'Settings',
@@ -2631,6 +2671,10 @@ function renderLayout(user, page, params = {}, security = {}) {
   .section { margin-bottom: 19px; padding: clamp(19px, 2.4vw, 28px); border-radius: 18px; }
   .section h2 { color: #f0eee7; font-size: 17px; }
   .dashboard-hero { min-height: 370px; align-items: center; justify-content: center; margin-bottom: 20px; padding: clamp(25px, 4vw, 48px); border: 1px solid rgba(220, 184, 102, .2); border-radius: 20px; background: radial-gradient(ellipse at 50% 34%, rgba(157, 118, 45, .11), transparent 41%), linear-gradient(180deg, #0d0c0a, #080808 78%); box-shadow: 0 24px 70px rgba(0, 0, 0, .38), inset 0 1px rgba(255, 255, 255, .035); text-align: center; }
+  .dashboard-server-filter { display:flex; align-items:center; justify-content:flex-end; gap:11px; margin:0 0 16px; }
+  .dashboard-server-filter label { display:flex; align-items:center; gap:7px; color:#aaa69d; font-size:12px; font-weight:650; }
+  .dashboard-server-filter label span:first-child { color:#e1be6c; font-size:17px; }
+  .dashboard-server-filter select { width:min(280px, 100%); min-height:40px; margin:0; color:#ede9df; font-size:12px; }
   .dashboard-hero::after { position: absolute; right: 50%; bottom: -300px; width: 590px; height: 590px; border: 1px solid rgba(220, 184, 102, .09); border-radius: 50%; box-shadow: 0 0 0 44px rgba(220, 184, 102, .018), 0 0 0 90px rgba(220, 184, 102, .012); content: ""; pointer-events: none; transform: translateX(50%); }
   .dashboard-hero > * { position: relative; z-index: 1; }
   .hero-mark { width: 82px; height: 82px; margin-bottom: 24px; border: 1px solid rgba(236, 205, 132, .82); border-radius: 50%; background: radial-gradient(circle at 35% 25%, #322817, #0b0a08 72%); color: #f1d78f; font-size: 37px; box-shadow: 0 0 40px rgba(180, 137, 54, .17), inset 0 0 20px rgba(229, 195, 115, .08); }
@@ -2689,6 +2733,8 @@ function renderLayout(user, page, params = {}, security = {}) {
     .dashboard-hero { min-height: 315px; padding: 28px 22px; border-radius: 16px; }
     .dashboard-hero h2 { font-size: clamp(35px, 8vw, 50px); }
     .status-panel { padding: 18px; }
+    .dashboard-server-filter { align-items:stretch; flex-direction:column; gap:7px; }
+    .dashboard-server-filter select { width:100%; }
   }
   @media (max-width: 480px) {
     .topbar { margin-right: -4px; margin-left: -4px; border-radius: 14px; }
@@ -2734,6 +2780,11 @@ function renderLayout(user, page, params = {}, security = {}) {
   .account-identity strong { display: block; color: #f3f1ec; font-size: 14px; }
   .staff-badge { display: inline-block; margin-top: 4px; padding: 3px 8px; border-radius: 99px; background: #393936; color: #e5e3de; font-size: 9px; font-weight: 750; letter-spacing: .06em; }
   .quick-tools-heading { margin: 8px 3px 7px; color: #8d8a82; font-size: 10px; font-weight: 700; }
+  .tool-filter { position:relative; display:block; margin:13px 0 7px; }
+  .tool-filter::before { position:absolute; top:50%; left:11px; color:#aaa69d; content:"⌕"; font-size:17px; transform:translateY(-55%); pointer-events:none; }
+  .tool-filter input { width:100%; height:39px; margin:0; padding:8px 10px 8px 34px; font-size:12px; }
+  .tool-search-empty { margin:15px 3px; color:#969188; font-size:12px; text-align:center; }
+  .nav-group[hidden], .nav-group a[hidden] { display:none; }
   .quick-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .quick-tool { display: flex; min-height: 73px; flex-direction: column; justify-content: space-between; padding: 10px; border: 1px solid rgba(190, 164, 111, .09); border-radius: 12px; background: #181817; color: #efede8; transition: border-color .16s ease, background .16s ease; }
   .quick-tool:hover { border-color: rgba(220, 184, 102, .32); background: #201f1c; color: #fff; }
@@ -2801,9 +2852,11 @@ function renderLayout(user, page, params = {}, security = {}) {
       <span class="brand-mark" aria-hidden="true">T</span>
       <span><strong>TOMMY UTILITIES</strong><small>BOT CONTROL CENTER</small></span>
     </a>
+    ${navItems.length ? `<label class="tool-filter"><span class="sr-only" data-i18n="search.toolsPlaceholder">Cerca strumenti...</span><input id="tool-nav-search" type="search" placeholder="Cerca strumenti..." aria-label="Cerca strumenti" data-i18n-placeholder="search.toolsPlaceholder" data-i18n-aria="search.toolsPlaceholder" autocomplete="off"></label>` : ''}
     ${searchControl ? `<div class="drawer-search">${searchControl}</div>` : ''}
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="Navigazione dashboard">
       ${sidebarNavigation}
+      <p class="tool-search-empty" id="tool-search-empty" data-i18n="search.toolsEmpty" hidden>Nessuno strumento trovato.</p>
     </nav>
     <div class="sidebar-footer">Tommy Utilities <span aria-hidden="true">·</span> Discord bot</div>
   </aside>
@@ -2859,6 +2912,8 @@ function renderLayout(user, page, params = {}, security = {}) {
       const toggle = document.getElementById('menu-toggle');
       const overlay = document.getElementById('sidebar-overlay');
       const nav = document.getElementById('sidebar-nav');
+      const toolSearch = document.getElementById('tool-nav-search');
+      const toolSearchEmpty = document.getElementById('tool-search-empty');
       const accountMenu = document.getElementById('account-menu');
       const accountToggle = document.getElementById('account-toggle');
       const accountPopover = document.getElementById('account-popover');
@@ -2878,6 +2933,24 @@ function renderLayout(user, page, params = {}, security = {}) {
       nav.addEventListener('click', event => {
         if (event.target.closest('a')) setSidebarOpen(false);
       });
+      if (toolSearch) {
+        toolSearch.addEventListener('input', () => {
+          const query = toolSearch.value.trim().toLocaleLowerCase();
+          let visibleCount = 0;
+          nav.querySelectorAll('.nav-group').forEach(group => {
+            const links = [...group.querySelectorAll('a')];
+            let groupVisible = 0;
+            links.forEach(link => {
+              const matches = !query || link.textContent.toLocaleLowerCase().includes(query) || link.getAttribute('href').toLocaleLowerCase().includes(query);
+              link.hidden = !matches;
+              if (matches) groupVisible++;
+            });
+            group.hidden = groupVisible === 0;
+            visibleCount += groupVisible;
+          });
+          toolSearchEmpty.hidden = visibleCount > 0;
+        });
+      }
       if (accountToggle) {
         accountToggle.addEventListener('click', () => setAccountOpen(accountPopover.hidden));
         document.addEventListener('click', event => {
@@ -2888,6 +2961,11 @@ function renderLayout(user, page, params = {}, security = {}) {
       window.__applyDashboardLanguage();
       languageSelect.addEventListener('change', () => window.__setDashboardLanguage(languageSelect.value));
       document.addEventListener('keydown', event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && toolSearch) {
+          event.preventDefault();
+          setSidebarOpen(true);
+          toolSearch.focus();
+        }
         if (event.key === 'Escape') {
           setSidebarOpen(false);
           setAccountOpen(false);
@@ -3000,6 +3078,13 @@ function renderDashboardContent(security = {}) {
       ${canModerate ? '<div class="card"><h2 data-i18n="stats.notes">Note</h2><div class="value" id="stat-notes">...</div></div>' : ''}
       ${canManageCommunications ? '<div class="card"><h2 data-i18n="stats.reminders">Reminder</h2><div class="value" id="stat-reminders">...</div></div>' : ''}
     </div>` : '';
+  const serverFilter = canViewOverview ? `
+    <div class="dashboard-server-filter">
+      <label for="dashboard-guild-filter"><span aria-hidden="true">⌖</span><span data-i18n="dashboard.server">Server selezionato</span></label>
+      <select id="dashboard-guild-filter" aria-label="Server selezionato" data-i18n-aria="dashboard.server">
+        <option value="" data-i18n="dashboard.allServers">Tutti i server</option>
+      </select>
+    </div>` : '';
   return `
   <section class="dashboard-hero">
     <div class="hero-mark" aria-hidden="true">T</div>
@@ -3010,6 +3095,7 @@ function renderDashboardContent(security = {}) {
     ${canViewOverview ? '<div class="hero-status"><span class="status-led checking" id="status-led"></span><span id="status-summary" data-i18n="status.checking" data-i18n-runtime aria-live="polite">Verifica stato servizi...</span></div>' : ''}
   </section>
 
+  ${serverFilter}
   ${statsGrid}
   ${statusPanel}
 
@@ -3020,11 +3106,33 @@ function renderDashboardContent(security = {}) {
   function refreshStatsAfterBlacklist() { if (canRefreshStats) loadStats(); }
   function setStat(id, value) {
     const el = document.getElementById(id);
-    if (el) el.textContent = value;
+    if (el) el.textContent = value == null ? '—' : value;
   }
+  let serverOptionsLoaded = false;
   async function loadStats() {
-    const res = await apiFetch('/api/stats'); if (!res.ok) return;
+    const serverFilter = document.getElementById('dashboard-guild-filter');
+    const selectedGuildId = serverFilter ? serverFilter.value : '';
+    const query = selectedGuildId ? '?guildId=' + encodeURIComponent(selectedGuildId) : '';
+    const res = await apiFetch('/api/stats' + query); if (!res.ok) return;
     const s = await res.json();
+    if (serverFilter && !serverOptionsLoaded && Array.isArray(s.serverOptions)) {
+      const savedGuildId = localStorage.getItem('tommy-dashboard-server') || '';
+      serverFilter.innerHTML = '';
+      const allOption = document.createElement('option');
+      allOption.value = '';
+      allOption.setAttribute('data-i18n', 'dashboard.allServers');
+      allOption.textContent = window.__dashboardT('dashboard.allServers');
+      serverFilter.appendChild(allOption);
+      s.serverOptions.forEach(guild => {
+        const option = document.createElement('option');
+        option.value = guild.id;
+        option.textContent = guild.name;
+        serverFilter.appendChild(option);
+      });
+      serverFilter.value = s.serverOptions.some(guild => guild.id === savedGuildId) ? savedGuildId : '';
+      serverOptionsLoaded = true;
+      if (serverFilter.value !== selectedGuildId) return loadStats();
+    }
     setStat('stat-logs', s.logs);
     const blacklist = document.getElementById('stat-bl');
     if (blacklist) blacklist.textContent = s.blacklist ?? '—';
@@ -3115,6 +3223,11 @@ function renderDashboardContent(security = {}) {
   }
   if (${canViewOverview}) {
     loadStats(); loadStatus();
+    const serverFilter = document.getElementById('dashboard-guild-filter');
+    if (serverFilter) serverFilter.addEventListener('change', () => {
+      localStorage.setItem('tommy-dashboard-server', serverFilter.value);
+      loadStats();
+    });
     window.addEventListener('dashboard-language-changed', loadStatus);
     setInterval(loadStats, 10000);
     setInterval(loadStatus, 15000);
@@ -4532,12 +4645,52 @@ function renderTopContent() {
 // ---------- PAGINA UTENTE ----------
 function renderUserContent(userId) {
   const safeUserId = escapeHtml(userId);
+  const defaultAvatarIndex = /^\d{17,20}$/.test(String(userId || ''))
+    ? Number((BigInt(userId) >> 22n) % 6n)
+    : 0;
+  const defaultAvatar = `https://cdn.discordapp.com/embed/avatars/${defaultAvatarIndex}.png`;
   return `
-  <div class="section">
-    <h2>👤 Utente <code>${safeUserId}</code></h2>
-    <p style="color:#888;font-size:13px;">Dettagli completi su questo utente.</p>
-    <a href="/user-actions/${encodeURIComponent(userId)}"><button class="secondary small" style="margin-top:10px;">🛠️ Gestisci utente</button></a>
-  </div>
+  <section class="section member-profile-card">
+    <img id="user-profile-avatar" src="${defaultAvatar}" alt="">
+    <div class="member-profile-main">
+      <p class="hero-eyebrow" data-i18n="user.profile">Profilo membro</p>
+      <h2 id="user-profile-name" data-i18n="user.profileLoading" data-i18n-runtime>Caricamento profilo...</h2>
+      <p id="user-profile-tag"></p>
+      <code id="user-profile-id">${safeUserId}</code>
+    </div>
+    <div class="member-profile-meta">
+      <span data-i18n="user.accountCreated">Account creato</span>
+      <strong id="user-profile-created">—</strong>
+    </div>
+    <a href="/user-actions/${encodeURIComponent(userId)}"><button class="secondary small">🛠️ Gestisci utente</button></a>
+  </section>
+  <style>
+    .member-profile-card { display:flex; align-items:center; gap:20px; margin-bottom:18px; padding:24px; }
+    .member-profile-card > img { width:78px; height:78px; flex:0 0 78px; border:2px solid rgba(220,184,102,.46); border-radius:50%; object-fit:cover; background:#24231f; }
+    .member-profile-main { min-width:0; flex:1; }
+    .member-profile-main .hero-eyebrow { margin-bottom:5px; font-size:9px; }
+    .member-profile-main h2 { overflow-wrap:anywhere; font-size:clamp(20px,3vw,28px); }
+    .member-profile-main p:not(.hero-eyebrow) { margin-top:3px; color:#aaa69d; font-size:12px; }
+    .member-profile-main code { display:inline-block; margin-top:7px; color:#77736a; font-size:10px; }
+    .member-profile-meta { display:grid; gap:5px; padding:0 20px; border-left:1px solid rgba(190,164,111,.15); }
+    .member-profile-meta span { color:#929087; font-size:10px; }
+    .member-profile-meta strong { color:#e7dfca; font-size:12px; }
+    .member-roles-list { display:grid; gap:10px; }
+    .member-server-roles { padding:14px; border:1px solid rgba(190,164,111,.12); border-radius:11px; background:rgba(255,255,255,.018); }
+    .member-server-roles h3 { margin:0 0 5px; color:#eeeae1; font-size:13px; }
+    .member-server-roles small { color:#918d84; font-size:10px; }
+    .member-role-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+    .member-role-chip { padding:5px 9px; border:1px solid rgba(220,184,102,.18); border-radius:99px; background:rgba(190,146,54,.08); color:#e2d5b5; font-size:10px; }
+    @media(max-width:650px) {
+      .member-profile-card { align-items:flex-start; flex-wrap:wrap; gap:13px; padding:18px; }
+      .member-profile-card > img { width:58px; height:58px; flex-basis:58px; }
+      .member-profile-meta { width:100%; padding:11px 0 0; border-top:1px solid rgba(190,164,111,.15); border-left:0; }
+    }
+  </style>
+  <section class="section">
+    <h2 data-i18n="user.roles">Ruoli nei server accessibili</h2>
+    <div id="user-roles-content" class="loading" data-i18n="user.profileLoading" data-i18n-runtime>Caricamento profilo...</div>
+  </section>
 
   <div class="grid">
     <div class="card"><h2>Log Totali</h2><div class="value" id="u-logs">...</div></div>
@@ -4577,6 +4730,7 @@ function renderUserContent(userId) {
   let chartInstance = null;
 
   async function loadUser() {
+    loadUserProfile();
     const res = await apiFetch('/api/user/' + encodeURIComponent(USER_ID));
     if (!res.ok) { document.getElementById('u-logs').textContent = 'Errore'; return; }
     const data = await res.json();
@@ -4621,6 +4775,36 @@ function renderUserContent(userId) {
     if (!data.tickets.length) ticketsEl.innerHTML = '<p class="loading">Nessun ticket aperto.</p>';
     else ticketsEl.innerHTML = '<table><thead><tr><th>Server</th><th>Canale</th><th>Claim</th><th>Priorità</th><th></th></tr></thead><tbody>' +
       data.tickets.map(t => '<tr><td>' + esc(t.guild) + '</td><td>#' + esc(t.channel) + '</td><td>' + esc(t.claimedBy || '-') + '</td><td>' + esc(t.priority || '-') + '</td><td><button class="danger small" onclick="closeTicket(\\'' + esc(t.channelId) + '\\')">Chiudi</button></td></tr>').join('') + '</tbody></table>';
+  }
+
+  async function loadUserProfile() {
+    const rolesEl = document.getElementById('user-roles-content');
+    try {
+      const response = await apiFetch('/api/user-lookup/' + encodeURIComponent(USER_ID));
+      const profile = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(profile.error || window.__dashboardT('user.profileFailed'));
+      document.getElementById('user-profile-avatar').src = profile.avatar;
+      document.getElementById('user-profile-name').textContent = profile.globalName || profile.username;
+      document.getElementById('user-profile-tag').textContent = profile.bot ? profile.tag + ' · BOT' : profile.tag;
+      document.getElementById('user-profile-created').textContent = new Date(profile.createdAt).toLocaleDateString(document.documentElement.lang);
+      const memberships = Array.isArray(profile.memberships) ? profile.memberships : [];
+      rolesEl.classList.remove('loading');
+      rolesEl.innerHTML = memberships.length ? '<div class="member-roles-list">' + memberships.map(membership => {
+        const joinedAt = membership.joinedAt
+          ? new Date(membership.joinedAt).toLocaleDateString(document.documentElement.lang)
+          : '—';
+        const roles = Array.isArray(membership.roles) ? membership.roles : [];
+        return '<article class="member-server-roles"><h3>' + esc(membership.guildName) + '</h3><small><span data-i18n="user.joinedServer">Entrato nel server</span>: ' +
+          esc(joinedAt) + '</small><div class="member-role-chips">' +
+          (roles.length ? roles.map(role => '<span class="member-role-chip">' + esc(role) + '</span>').join('') : '<span class="member-role-chip">@everyone</span>') +
+          '</div></article>';
+      }).join('') + '</div>' : '<p class="loading" data-i18n="user.noRoles">' + esc(window.__dashboardT('user.noRoles')) + '</p>';
+    } catch (error) {
+      console.error('[user profile] caricamento non riuscito', error);
+      rolesEl.classList.remove('loading');
+      rolesEl.textContent = error.message || window.__dashboardT('user.profileFailed');
+      document.getElementById('user-profile-name').textContent = window.__dashboardT('user.profileFailed');
+    }
   }
 
   async function removeBL() {
