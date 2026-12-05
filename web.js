@@ -872,8 +872,66 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/api/logs/all', requireAuth, async (req, res) => {
     try {
       const allowed = await allowedGuildIds(req.session.user.id, 'moderation');
-      res.json(logsForViewer(req.session.user.id, allowed, 500));
-    } catch (e) { res.json([]); }
+      const requestedGuildId = typeof req.query.guildId === 'string' ? req.query.guildId : '';
+      if (requestedGuildId && !allowed.has(requestedGuildId)) {
+        return res.status(403).json({ error: 'Non hai accesso ai log di questo server' });
+      }
+      const rangeResult = z.enum(['all', '7d', '30d', '90d']).safeParse(req.query.range || 'all');
+      if (!rangeResult.success) return res.status(400).json({ error: 'Intervallo non valido' });
+      const requestedPage = Number.parseInt(req.query.page, 10);
+      const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+      const requestedPageSize = Number.parseInt(req.query.pageSize, 10);
+      const pageSize = Number.isSafeInteger(requestedPageSize) ? Math.min(100, Math.max(10, requestedPageSize)) : 50;
+      const filters = [];
+      const params = [];
+      const scope = logScope(req.session.user.id, allowed);
+      let where = `WHERE 1=1${scope.sql}`;
+      params.push(...scope.params);
+      if (requestedGuildId) {
+        where += ' AND guild_id = ?';
+        params.push(requestedGuildId);
+      }
+      const type = typeof req.query.type === 'string' ? req.query.type.trim().slice(0, 100) : '';
+      if (type) {
+        filters.push('type = ?');
+        params.push(type);
+      }
+      const targetId = typeof req.query.targetId === 'string' ? req.query.targetId.trim().slice(0, 20) : '';
+      if (targetId) {
+        filters.push('instr(COALESCE(target_id, \'\'), ?) > 0');
+        params.push(targetId);
+      }
+      const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+      if (query) {
+        filters.push(`instr(lower(COALESCE(type, '') || ' ' || COALESCE(target, '') || ' ' ||
+          COALESCE(target_id, '') || ' ' || COALESCE(moderator, '') || ' ' ||
+          COALESCE(reason, '') || ' ' || COALESCE(channel, '')), lower(?)) > 0`);
+        params.push(query);
+      }
+      if (rangeResult.data !== 'all') {
+        const days = Number.parseInt(rangeResult.data, 10);
+        filters.push('timestamp >= ?');
+        params.push(new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString());
+      }
+      if (filters.length) where += ` AND ${filters.join(' AND ')}`;
+      const total = storage.db.prepare(`SELECT COUNT(*) AS count FROM mod_logs ${where}`).get(...params).count;
+      const types = storage.db.prepare(`SELECT DISTINCT type FROM mod_logs WHERE 1=1${scope.sql} ORDER BY type COLLATE NOCASE`)
+        .all(...scope.params).map(row => row.type).filter(Boolean);
+      const serverOptions = [...allowed]
+        .map(id => client.guilds.cache.get(id))
+        .filter(Boolean)
+        .map(guild => ({ id: guild.id, name: guild.name }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const pageCount = Math.max(1, Math.ceil(total / pageSize));
+      const currentPage = Math.min(page, pageCount);
+      const logs = storage.db.prepare(`
+        SELECT id, type, target_id, target, moderator, reason, duration, channel, guild_id, timestamp
+        FROM mod_logs ${where}
+        ORDER BY timestamp DESC, id DESC
+        LIMIT ? OFFSET ?
+      `).all(...params, pageSize, (currentPage - 1) * pageSize);
+      res.json({ logs, total, page: currentPage, pageSize, pageCount, types, serverOptions });
+    } catch (e) { apiError(res, e, 'Impossibile caricare i log'); }
   });
   app.get('/api/logs/:userId', requireAuth, async (req, res) => {
     if (!/^\d{17,20}$/.test(req.params.userId)) return res.status(400).json({ error: 'ID non valido' });
@@ -2207,6 +2265,25 @@ function renderLayout(user, page, params = {}, security = {}) {
       'ui.staffTools': 'Strumenti staff', 'ui.shortcuts': 'Scorciatoie', 'ui.globalLogout': 'Logout globale', 'ui.logout': 'Logout',
       'search.placeholder': 'Cerca utente, motivo, moderatore...', 'search.submit': 'Cerca',
       'search.toolsPlaceholder': 'Cerca strumenti...', 'search.toolsEmpty': 'Nessuno strumento trovato.',
+      'modlogs.subtitle': 'Registro delle azioni registrate dal bot. Filtra e cerca nei dettagli.',
+      'modlogs.refresh': 'Aggiorna', 'modlogs.export': 'Esporta CSV',
+      'modlogs.total': 'Log corrispondenti', 'modlogs.pageCount': 'In questa pagina',
+      'modlogs.filters': 'Filtri Mod Logs', 'modlogs.actionType': 'Tipo di azione',
+      'modlogs.allTypes': 'Tutti i tipi', 'modlogs.server': 'Server',
+      'modlogs.allServers': 'Tutti i server', 'modlogs.period': 'Periodo',
+      'modlogs.allTime': 'Sempre', 'modlogs.last7': 'Ultimi 7 giorni',
+      'modlogs.last30': 'Ultimi 30 giorni', 'modlogs.last90': 'Ultimi 90 giorni',
+      'modlogs.targetId': 'ID target', 'modlogs.targetPlaceholder': 'Filtra per ID utente',
+      'modlogs.search': 'Ricerca dettagli', 'modlogs.searchPlaceholder': 'Target, moderatore, motivo o canale',
+      'modlogs.clear': 'Pulisci filtri', 'modlogs.perPage': 'Righe',
+      'modlogs.previous': 'Precedente', 'modlogs.next': 'Successiva',
+      'modlogs.loading': 'Caricamento log...', 'modlogs.page': 'Pagina {current} di {total}',
+      'modlogs.noMatches': 'Nessun log corrisponde ai filtri.',
+      'modlogs.empty': 'Non ci sono ancora log di moderazione.',
+      'modlogs.error': 'Impossibile caricare i log.', 'modlogs.invalidResponse': 'Risposta non valida dal server.',
+      'modlogs.date': 'Data', 'modlogs.type': 'Tipo', 'modlogs.target': 'Target', 'modlogs.moderator': 'Moderatore',
+      'modlogs.reason': 'Motivo', 'modlogs.duration': 'Durata', 'modlogs.channel': 'Canale',
+      'modlogs.unknownServer': 'Server non disponibile', 'modlogs.discordUser': 'Utente Discord',
       'dashboard.server': 'Server selezionato', 'dashboard.allServers': 'Tutti i server',
       'user.profile': 'Profilo membro', 'user.roles': 'Ruoli nei server accessibili',
       'user.accountCreated': 'Account creato', 'user.joinedServer': 'Entrato nel server',
@@ -2263,6 +2340,25 @@ function renderLayout(user, page, params = {}, security = {}) {
       'ui.staffTools': 'Staff tools', 'ui.shortcuts': 'Shortcuts', 'ui.globalLogout': 'Log out everywhere', 'ui.logout': 'Log out',
       'search.placeholder': 'Search users, reasons, moderators...', 'search.submit': 'Search',
       'search.toolsPlaceholder': 'Search tools...', 'search.toolsEmpty': 'No matching tools.',
+      'modlogs.subtitle': 'Bot activity history. Filter the entries and search their details.',
+      'modlogs.refresh': 'Refresh', 'modlogs.export': 'Export CSV',
+      'modlogs.total': 'Matching logs', 'modlogs.pageCount': 'On this page',
+      'modlogs.filters': 'Mod Logs filters', 'modlogs.actionType': 'Action type',
+      'modlogs.allTypes': 'All types', 'modlogs.server': 'Server',
+      'modlogs.allServers': 'All servers', 'modlogs.period': 'Time range',
+      'modlogs.allTime': 'All time', 'modlogs.last7': 'Last 7 days',
+      'modlogs.last30': 'Last 30 days', 'modlogs.last90': 'Last 90 days',
+      'modlogs.targetId': 'Target ID', 'modlogs.targetPlaceholder': 'Filter by user ID',
+      'modlogs.search': 'Search details', 'modlogs.searchPlaceholder': 'Target, moderator, reason or channel',
+      'modlogs.clear': 'Clear filters', 'modlogs.perPage': 'Rows',
+      'modlogs.previous': 'Previous', 'modlogs.next': 'Next',
+      'modlogs.loading': 'Loading logs...', 'modlogs.page': 'Page {current} of {total}',
+      'modlogs.noMatches': 'No logs match these filters.',
+      'modlogs.empty': 'There are no moderation logs yet.',
+      'modlogs.error': 'Could not load logs.', 'modlogs.invalidResponse': 'Invalid server response.',
+      'modlogs.date': 'Date', 'modlogs.type': 'Type', 'modlogs.target': 'Target', 'modlogs.moderator': 'Moderator',
+      'modlogs.reason': 'Reason', 'modlogs.duration': 'Duration', 'modlogs.channel': 'Channel',
+      'modlogs.unknownServer': 'Server unavailable', 'modlogs.discordUser': 'Discord user',
       'dashboard.server': 'Selected server', 'dashboard.allServers': 'All servers',
       'user.profile': 'Member profile', 'user.roles': 'Roles in accessible servers',
       'user.accountCreated': 'Account created', 'user.joinedServer': 'Joined server',
@@ -3840,87 +3936,219 @@ function renderModlogsContent() {
   return `
   <div class="section">
     <div class="tool-heading">
-      <div><h2>📋 Mod Logs</h2><p class="tool-subtitle">Azioni di moderazione e modifiche ai membri, con filtri rapidi e ricerca nei dettagli.</p></div>
-      <div class="export-bar"><button class="secondary small" onclick="loadLogs(true)">↻ Aggiorna</button><a href="/api/export/logs.csv">📥 Esporta CSV</a></div>
+      <div><h2>📋 Mod Logs</h2><p class="tool-subtitle" data-i18n="modlogs.subtitle">Registro delle azioni registrate dal bot. Filtra e cerca nei dettagli.</p></div>
+      <div class="export-bar"><button class="secondary small" id="logs-refresh" type="button"><span aria-hidden="true">↻ </span><span data-i18n="modlogs.refresh">Aggiorna</span></button><a href="/api/export/logs.csv"><span aria-hidden="true">📥 </span><span data-i18n="modlogs.export">Esporta CSV</span></a></div>
     </div>
     <div class="tool-stats">
-      <div class="tool-stat"><strong id="logs-total">—</strong><span>Log disponibili</span></div>
-      <div class="tool-stat"><strong id="logs-visible">—</strong><span>Risultati filtrati</span></div>
+      <div class="tool-stat"><strong id="logs-total">—</strong><span data-i18n="modlogs.total">Log corrispondenti</span></div>
+      <div class="tool-stat"><strong id="logs-visible">—</strong><span data-i18n="modlogs.pageCount">In questa pagina</span></div>
     </div>
-    <div class="tool-controls">
-      <select id="filter-type" onchange="renderLogs()">
-        <option value="">Tutti i tipi</option>
-        <option value="Kick">Kick</option>
-        <option value="Ban">Ban</option>
-        <option value="Warn">Warn</option>
-        <option value="Timeout">Timeout</option>
-        <option value="Ingresso">Ingresso</option>
-        <option value="Uscita">Uscita</option>
-        <option value="Unban">Unban</option>
-        <option value="Utente Modificato">Profilo utente</option>
-        <option value="Ruoli Modificati">Ruoli modificati</option>
-        <option value="Spostamento Vocale">Spostamento vocale</option>
-        <option value="Disconnessione Vocale">Disconnessione vocale</option>
-        <option value="Clear">Clear</option>
-        <option value="Purge">Purge</option>
-        <option value="Lock">Lock</option>
-        <option value="Unlock">Unlock</option>
-        <option value="Ticket Claim">Ticket Claim</option>
-        <option value="Ticket Priorità">Ticket Priorità</option>
-      </select>
-      <input type="search" id="filter-user" placeholder="ID utente target" oninput="renderLogs()" maxlength="20">
-      <input type="search" id="filter-log-text" placeholder="Cerca target, moderatore o motivo" oninput="renderLogs()" maxlength="100">
+    <div class="modlogs-filters" role="search" aria-label="Filtri Mod Logs" data-i18n-aria="modlogs.filters">
+      <label><span data-i18n="modlogs.actionType">Tipo di azione</span><select id="filter-type"><option value="" data-i18n="modlogs.allTypes">Tutti i tipi</option></select></label>
+      <label><span data-i18n="modlogs.server">Server</span><select id="filter-server"><option value="" data-i18n="modlogs.allServers">Tutti i server</option></select></label>
+      <label><span data-i18n="modlogs.period">Periodo</span>
+        <select id="filter-period">
+          <option value="all" data-i18n="modlogs.allTime">Sempre</option>
+          <option value="7d" data-i18n="modlogs.last7">Ultimi 7 giorni</option>
+          <option value="30d" data-i18n="modlogs.last30">Ultimi 30 giorni</option>
+          <option value="90d" data-i18n="modlogs.last90">Ultimi 90 giorni</option>
+        </select>
+      </label>
+      <label><span data-i18n="modlogs.targetId">ID target</span><input type="search" id="filter-user" placeholder="Filtra per ID utente" data-i18n-placeholder="modlogs.targetPlaceholder" maxlength="20" inputmode="numeric"></label>
+      <label class="modlogs-query"><span data-i18n="modlogs.search">Ricerca dettagli</span><input type="search" id="filter-log-text" placeholder="Target, moderatore, motivo o canale" data-i18n-placeholder="modlogs.searchPlaceholder" maxlength="100"></label>
+      <button class="secondary small modlogs-clear" id="logs-clear" type="button" data-i18n="modlogs.clear">Pulisci filtri</button>
     </div>
-    <div id="logs-content" class="loading">Caricamento...</div>
+    <div class="modlogs-pagination" aria-label="Paginazione log">
+      <label><span data-i18n="modlogs.perPage">Righe</span><select id="logs-page-size"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option></select></label>
+      <div class="modlogs-page-controls">
+        <button class="secondary small" type="button" id="logs-prev" data-i18n="modlogs.previous">Precedente</button>
+        <span id="logs-page-label" aria-live="polite">—</span>
+        <button class="secondary small" type="button" id="logs-next" data-i18n="modlogs.next">Successiva</button>
+      </div>
+    </div>
+    <div id="logs-error" class="modlogs-error" role="alert" hidden></div>
+    <div id="logs-content" class="loading" aria-live="polite" data-i18n="modlogs.loading">Caricamento log...</div>
   </div>
-
+  <style>
+    .modlogs-filters { display:grid; grid-template-columns:repeat(4,minmax(130px,1fr)); gap:12px; align-items:end; margin:18px 0 15px; }
+    .modlogs-filters label, .modlogs-pagination label { display:grid; min-width:0; gap:6px; color:#aaa69d; font-size:11px; font-weight:650; }
+    .modlogs-filters input, .modlogs-filters select, .modlogs-pagination select { width:100%; min-width:0; height:39px; margin:0; padding:8px 10px; font-size:12px; }
+    .modlogs-query { grid-column:span 2; }
+    .modlogs-clear { min-height:39px; align-self:end; }
+    .modlogs-pagination { display:flex; align-items:flex-end; justify-content:space-between; gap:14px; margin:13px 0; }
+    .modlogs-pagination label { width:100px; }
+    .modlogs-page-controls { display:flex; align-items:center; gap:10px; }
+    .modlogs-page-controls button { min-width:100px; }
+    #logs-page-label { min-width:92px; color:#bdb8ae; font-size:11px; text-align:center; font-variant-numeric:tabular-nums; }
+    .modlogs-error { margin:12px 0; padding:12px 14px; border:1px solid rgba(226,91,101,.26); border-radius:10px; background:rgba(150,45,54,.09); color:#f18a91; font-size:12px; }
+    .modlogs-error[hidden] { display:none; }
+    .modlogs-table-wrap { width:100%; overflow:auto; border:1px solid rgba(190,164,111,.12); border-radius:12px; }
+    .modlogs-table { min-width:920px; }
+    .modlogs-table th { position:sticky; top:0; z-index:1; background:#141310; }
+    .modlogs-table td { max-width:280px; overflow-wrap:anywhere; vertical-align:top; }
+    .modlogs-table .modlogs-date { min-width:142px; white-space:nowrap; }
+    .modlogs-table .modlogs-kind, .modlogs-table .modlogs-duration, .modlogs-table .modlogs-server { white-space:nowrap; }
+    .modlogs-table .modlogs-server { color:#bcb4a2; }
+    .modlogs-table .modlogs-reason { min-width:170px; }
+    .modlogs-table .modlogs-target, .modlogs-table .modlogs-moderator { min-width:130px; }
+    .modlogs-user { display:inline-flex; align-items:center; gap:6px; color:#e4c875; }
+    .modlogs-user-id { display:block; margin-top:3px; color:#817c71; font-size:10px; }
+    .modlogs-page-controls button:disabled { opacity:.45; cursor:not-allowed; transform:none; }
+    @media(max-width:850px) { .modlogs-filters { grid-template-columns:repeat(2,minmax(0,1fr)); } .modlogs-query { grid-column:span 2; } }
+    @media(max-width:520px) {
+      .modlogs-filters { grid-template-columns:1fr; }
+      .modlogs-query { grid-column:auto; }
+      .modlogs-pagination { align-items:stretch; flex-direction:column; }
+      .modlogs-pagination label { width:100%; }
+      .modlogs-page-controls { justify-content:space-between; }
+      .modlogs-page-controls button { min-width:0; }
+    }
+  </style>
   <script>
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-  let allLogs = [];
-  let logsLoaded = false;
-  async function loadLogs(force) {
-    const el = document.getElementById('logs-content');
-    if (!logsLoaded || force) {
-      el.innerHTML = '<p class="loading">Caricamento log...</p>';
-      try {
-        const res = await apiFetch('/api/logs/all');
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        if (!Array.isArray(data)) throw new Error('Risposta non valida dal server');
-        allLogs = data;
-        logsLoaded = true;
-      } catch (error) {
-        el.innerHTML = '<div class="tool-empty">Impossibile caricare i log. <button class="secondary small" onclick="loadLogs(true)">Riprova</button></div>';
-        console.error('[modlogs] caricamento non riuscito', error);
-        return;
-      }
+  const modlogElements = {
+    type: document.getElementById('filter-type'), server: document.getElementById('filter-server'),
+    period: document.getElementById('filter-period'), target: document.getElementById('filter-user'),
+    query: document.getElementById('filter-log-text'), pageSize: document.getElementById('logs-page-size'),
+    pageLabel: document.getElementById('logs-page-label'), previous: document.getElementById('logs-prev'),
+    next: document.getElementById('logs-next'), error: document.getElementById('logs-error'),
+    content: document.getElementById('logs-content'), total: document.getElementById('logs-total'),
+    visible: document.getElementById('logs-visible')
+  };
+  let modlogPage = 1;
+  let modlogRequestId = 0;
+  let modlogTypesLoaded = false;
+  let modlogServerOptionsLoaded = false;
+  let modlogDebounce;
+  const modlogServerNames = new Map();
+  function translatedModlog(key) { return window.__dashboardT('modlogs.' + key); }
+  function formatModlogIdentity(value, id) {
+    const raw = String(value || '');
+    const idMatch = raw.match(/\\b\\d{17,20}\\b/);
+    const candidateId = id || (idMatch && idMatch[0]);
+    const userId = /^\\d{17,20}$/.test(String(candidateId || '')) ? String(candidateId) : '';
+    const name = raw.replace(/<@!?\\d{17,20}>/g, '')
+      .replace(/\\u0060/g, '')
+      .replace(/\\s*\\(\\s*\\d{17,20}\\s*\\)/g, '')
+      .replace(/\\s*\\[\\s*dashboard\\s*\\]\\s*$/i, '')
+      .trim();
+    const visibleName = name || (userId ? translatedModlog('discordUser') : '—');
+    if (!userId) return '<span>' + esc(visibleName) + '</span>';
+    return '<a class="modlogs-user" href="/user/' + encodeURIComponent(userId) + '">' + esc(visibleName) +
+      '</a><span class="modlogs-user-id">' + esc(userId) + '</span>';
+  }
+  function populateModlogOptions(select, values, allLabel, selectedValue) {
+    const fragment = document.createDocumentFragment();
+    const allOption = document.createElement('option');
+    allOption.value = '';
+    allOption.textContent = allLabel;
+    fragment.appendChild(allOption);
+    values.forEach(item => {
+      const option = document.createElement('option');
+      option.value = item.value;
+      option.textContent = item.label;
+      fragment.appendChild(option);
+    });
+    select.replaceChildren(fragment);
+    if (values.some(item => item.value === selectedValue)) select.value = selectedValue;
+  }
+  function renderLogs(data) {
+    const logs = data.logs;
+    modlogPage = Number(data.page || 1);
+    modlogElements.total.textContent = Number(data.total || 0).toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'it-IT');
+    modlogElements.visible.textContent = logs.length.toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'it-IT');
+    modlogElements.pageLabel.textContent = translatedModlog('page')
+      .replace('{current}', Number(data.page || 1).toLocaleString())
+      .replace('{total}', Number(data.pageCount || 1).toLocaleString());
+    modlogElements.previous.disabled = data.page <= 1;
+    modlogElements.next.disabled = data.page >= data.pageCount;
+    modlogElements.content.classList.remove('loading');
+    if (!logs.length) {
+      const filtered = modlogElements.type.value || modlogElements.server.value || modlogElements.target.value.trim() ||
+        modlogElements.query.value.trim() || modlogElements.period.value !== 'all';
+      modlogElements.content.innerHTML = '<div class="tool-empty">' + esc(translatedModlog(filtered ? 'noMatches' : 'empty')) + '</div>';
+      return;
     }
-    renderLogs();
+    modlogElements.content.innerHTML = '<div class="modlogs-table-wrap"><table class="modlogs-table"><thead><tr>' +
+      ['date', 'type', 'target', 'moderator', 'reason', 'duration', 'channel', 'server'].map(key => '<th>' + esc(translatedModlog(key)) + '</th>').join('') +
+      '</tr></thead><tbody>' + logs.map(log => {
+        const date = new Date(log.timestamp);
+        const dateText = Number.isNaN(date.getTime()) ? '—' : date.toLocaleString(document.documentElement.lang === 'en' ? 'en-US' : 'it-IT');
+        const type = String(log.type || 'N/D');
+        const badgeClass = type.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 40);
+        const server = log.guild_id ? (modlogServerNames.get(log.guild_id) || translatedModlog('unknownServer')) : translatedModlog('unknownServer');
+        return '<tr><td class="modlogs-date">' + esc(dateText) + '</td><td class="modlogs-kind"><span class="badge ' + esc(badgeClass) + '">' + esc(type) + '</span></td>' +
+          '<td class="modlogs-target">' + formatModlogIdentity(log.target, log.target_id) + '</td>' +
+          '<td class="modlogs-moderator">' + formatModlogIdentity(log.moderator) + '</td>' +
+          '<td class="modlogs-reason">' + esc(log.reason || '—') + '</td><td class="modlogs-duration">' + esc(log.duration || '—') + '</td><td>' + esc(log.channel || '—') + '</td>' +
+          '<td class="modlogs-server">' + esc(server) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
   }
-  function renderLogs() {
-    const type = document.getElementById('filter-type').value;
-    const userId = document.getElementById('filter-user').value.trim();
-    const query = document.getElementById('filter-log-text').value.trim().toLowerCase();
-    let logs = allLogs;
-    if (type) logs = logs.filter(l => l.type === type);
-    if (userId) logs = logs.filter(l => (l.target_id || '').includes(userId));
-    if (query) logs = logs.filter(l => [l.target, l.target_id, l.moderator, l.reason, l.type]
-      .some(value => String(value || '').toLowerCase().includes(query)));
-    const el = document.getElementById('logs-content');
-    document.getElementById('logs-total').textContent = allLogs.length.toLocaleString('it-IT');
-    document.getElementById('logs-visible').textContent = logs.length.toLocaleString('it-IT');
-    if (!logs.length) { el.innerHTML = '<div class="tool-empty">' + (allLogs.length ? 'Nessun log corrisponde ai filtri.' : 'Non ci sono ancora log di moderazione.') + '</div>'; return; }
-    el.innerHTML = '<div class="tool-table-wrap"><table><thead><tr><th>Data</th><th>Tipo</th><th>Target</th><th>Moderatore</th><th>Motivo</th><th>Durata</th></tr></thead><tbody>' +
-      logs.map(l => '<tr>' +
-        '<td>' + esc(new Date(l.timestamp).toLocaleString('it-IT')) + '</td>' +
-        '<td><span class="badge ' + esc((l.type || 'default').toLowerCase()) + '">' + esc(l.type || '-') + '</span></td>' +
-        '<td>' + (l.target_id ? '<a class="user-link" href="/user/' + esc(l.target_id) + '">' + esc(l.target || l.target_id) + '</a>' : esc(l.target || '-')) + '</td>' +
-        '<td>' + esc(l.moderator || '-') + '</td>' +
-        '<td>' + esc(l.reason || '-') + '</td>' +
-        '<td>' + esc(l.duration || '-') + '</td>' +
-      '</tr>').join('') + '</tbody></table></div>';
+  async function loadLogs(resetPage) {
+    if (resetPage) modlogPage = 1;
+    const requestId = ++modlogRequestId;
+    modlogElements.error.hidden = true;
+    modlogElements.content.classList.add('loading');
+    modlogElements.content.textContent = translatedModlog('loading');
+    const params = new URLSearchParams({
+      page: String(modlogPage), pageSize: modlogElements.pageSize.value, range: modlogElements.period.value
+    });
+    if (modlogElements.type.value) params.set('type', modlogElements.type.value);
+    if (modlogElements.server.value) params.set('guildId', modlogElements.server.value);
+    if (modlogElements.target.value.trim()) params.set('targetId', modlogElements.target.value.trim());
+    if (modlogElements.query.value.trim()) params.set('q', modlogElements.query.value.trim());
+    try {
+      const response = await apiFetch('/api/logs/all?' + params.toString());
+      const data = await response.json().catch(() => ({}));
+      if (requestId !== modlogRequestId) return;
+      if (!response.ok) throw new Error(data.error || translatedModlog('error'));
+      if (!Array.isArray(data.logs) || !Array.isArray(data.types) || !Array.isArray(data.serverOptions)) throw new Error(translatedModlog('invalidResponse'));
+      if (!modlogTypesLoaded) {
+        populateModlogOptions(modlogElements.type, data.types.map(type => ({ value: type, label: type })), translatedModlog('allTypes'), modlogElements.type.value);
+        modlogTypesLoaded = true;
+      }
+      if (!modlogServerOptionsLoaded) {
+        data.serverOptions.forEach(guild => modlogServerNames.set(guild.id, guild.name));
+        populateModlogOptions(modlogElements.server, data.serverOptions.map(guild => ({ value: guild.id, label: guild.name })), translatedModlog('allServers'), modlogElements.server.value);
+        modlogServerOptionsLoaded = true;
+      }
+      renderLogs(data);
+    } catch (error) {
+      if (requestId !== modlogRequestId) return;
+      console.error('[modlogs] caricamento non riuscito', error);
+      modlogElements.content.classList.remove('loading');
+      modlogElements.content.textContent = '';
+      modlogElements.error.textContent = error.message || translatedModlog('error');
+      modlogElements.error.hidden = false;
+    }
   }
-  loadLogs(false);
+  [modlogElements.type, modlogElements.server, modlogElements.period].forEach(select =>
+    select.addEventListener('change', () => loadLogs(true))
+  );
+  [modlogElements.target, modlogElements.query].forEach(input => input.addEventListener('input', () => {
+    window.clearTimeout(modlogDebounce);
+    modlogDebounce = window.setTimeout(() => loadLogs(true), 250);
+  }));
+  modlogElements.pageSize.addEventListener('change', () => loadLogs(true));
+  modlogElements.previous.addEventListener('click', () => {
+    if (modlogPage > 1) { modlogPage--; loadLogs(false); }
+  });
+  modlogElements.next.addEventListener('click', () => { modlogPage++; loadLogs(false); });
+  document.getElementById('logs-refresh').addEventListener('click', () => loadLogs(false));
+  document.getElementById('logs-clear').addEventListener('click', () => {
+    modlogElements.type.value = '';
+    modlogElements.server.value = '';
+    modlogElements.period.value = 'all';
+    modlogElements.target.value = '';
+    modlogElements.query.value = '';
+    loadLogs(true);
+  });
+  window.addEventListener('dashboard-language-changed', () => {
+    if (modlogTypesLoaded) populateModlogOptions(modlogElements.type, [...modlogElements.type.options].slice(1).map(option => ({ value: option.value, label: option.textContent })), translatedModlog('allTypes'), modlogElements.type.value);
+    if (modlogServerOptionsLoaded) populateModlogOptions(modlogElements.server, [...modlogElements.server.options].slice(1).map(option => ({ value: option.value, label: option.textContent })), translatedModlog('allServers'), modlogElements.server.value);
+    loadLogs(false);
+  });
+  loadLogs(true);
   </script>`;
 }
 
