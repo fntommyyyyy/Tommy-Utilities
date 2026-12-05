@@ -17,8 +17,6 @@ const {
 } = require('discord.js');
 
 const StorageService = require('./storage');
-const { mountLobbies, renderLobbiesContent, handleLobbyCommand, handleLobbyPrefix, lobbyCommandBuilder, handleLobbyButton } = require('./lobbies');
-const { createAdvancedLobby, handleAdvancedLobbyButton } = require('./lobbies-advanced');
 const { createWebServer } = require('./web');
 
 // ==================== VALIDAZIONE ENV ====================
@@ -587,79 +585,6 @@ async function closeTicket(source, user) {
   } catch (err) {
     log.err('closeTicket', err);
     closingTickets.delete(channel.id);
-  }
-}
-
-// ==================== LOBBY ====================
-async function createLobby(interaction) {
-  const user = interaction.user;
-  const guild = interaction.guild;
-
-  const botMember = guild.members.me;
-  if (!botMember.permissions.has(PermissionsBitField.Flags.ManageChannels)) {
-    return safeReply(interaction, {
-      embeds: [EmbedManager.error('Permessi Insufficienti', 'Il bot non ha il permesso di gestire canali.')],
-      ephemeral: true
-    });
-  }
-
-  const existing = guild.channels.cache.find(
-    c => c.name === `lobby-${user.username}` && c.type === ChannelType.GuildCategory
-  );
-  if (existing) {
-    return safeReply(interaction, {
-      embeds: [EmbedManager.error('Lobby Esistente', 'Hai già una lobby attiva!')],
-      ephemeral: true
-    });
-  }
-
-  try {
-    const category = await guild.channels.create({
-      name: `lobby-${user.username}`,
-      type: ChannelType.GuildCategory,
-      permissionOverwrites: [
-        { id: guild.roles.everyone.id, deny: [PermissionsBitField.Flags.ViewChannel] },
-        {
-          id: user.id,
-          allow: [
-            PermissionsBitField.Flags.ViewChannel,
-            PermissionsBitField.Flags.SendMessages,
-            PermissionsBitField.Flags.ReadMessageHistory,
-            PermissionsBitField.Flags.Connect,
-            PermissionsBitField.Flags.Speak
-          ]
-        }
-      ]
-    });
-
-    const text = await guild.channels.create({
-      name: `chat-${user.username}`,
-      type: ChannelType.GuildText,
-      parent: category.id,
-      permissionOverwrites: category.permissionOverwrites.cache
-    });
-
-    const voice = await guild.channels.create({
-      name: `lobby-${user.username}`,
-      type: ChannelType.GuildVoice,
-      parent: category.id,
-      permissionOverwrites: category.permissionOverwrites.cache
-    });
-
-    const embed = EmbedManager.success('Lobby Creata!', `La tua lobby privata è pronta, ${user}!`)
-      .addFields(
-        { name: 'Categoria', value: category.name, inline: true },
-        { name: 'Testuale', value: `${text}`, inline: true },
-        { name: 'Vocale', value: `${voice}`, inline: true }
-      );
-
-    return safeReply(interaction, { embeds: [embed], ephemeral: true });
-  } catch (err) {
-    log.err('createLobby', err);
-    return safeReply(interaction, {
-      embeds: [EmbedManager.error('Errore', 'Errore nella creazione della lobby.')],
-      ephemeral: true
-    });
   }
 }
 
@@ -1486,7 +1411,6 @@ function buildHelpEmbed() {
       { name: '🛡️ Moderazione', value: '`/warn` `/timeout` `/unmute` `/modlogs` `/kick` `/ban` `/unban` `/clear`', inline: true },
       { name: '🚩 Report', value: '`/report` `/reports list|close`', inline: true },
       { name: '🎭 Reaction role', value: '`/reactionrole add|remove|list|clear`', inline: true },
-      { name: '🎮 Lobby', value: '`/lobby` e `-lobby`\n`crea` `lista` `info` `iscriviti` `rimuovi` `dropmap` `codice` `elimina`', inline: false },
       { name: '🧹 Purge', value: '`/purge`', inline: true },
       { name: '🚫 Blacklist', value: '`/blacklist add|remove|list|check`', inline: true },
       { name: '📝 Note', value: '`/note add|list|remove`', inline: true },
@@ -2016,8 +1940,6 @@ const slashCommands = [
     .addIntegerOption(o => o.setName('minuti').setDescription('Minuti da aspettare (0-59)').setRequired(true).setMinValue(0).setMaxValue(59))
     .addStringOption(o => o.setName('testo').setDescription('Cosa ricordare').setRequired(true)),
 
-  new SlashCommandBuilder().setName('dashboard').setDescription('Mostra dashboard (crea lobby)'),
-
   new SlashCommandBuilder().setName('invite').setDescription('Invia un invito (1 uso, 60 min)')
     .addUserOption(o => o.setName('utente').setDescription('Utente').setRequired(true)),
   new SlashCommandBuilder().setName('giverole').setDescription('Assegna un ruolo')
@@ -2104,7 +2026,7 @@ const BUILTIN_PREFIX_COMMANDS = new Set([
   'help', 'stats', 'ping', 'uptime', 'kick', 'ban', 'unban', 'clear', 'purge', 'invite',
   'giverole', 'removerole', 'deleterole', 'delrole', 'roles', 'lock', 'unlock', 'addcmd', 'delcmd', 'listcmd', 'cmds',
   'remind', 'reminder', 'ticketpanel', 'ticket', 'close', 'userinfo', 'warn', 'timeout', 'unmute',
-  'modlogs', 'md', 'dashboard', 'bl', 'blacklist', 'note', 'notes', 'autorole', 'welcome', 'lobby'
+  'modlogs', 'md', 'bl', 'blacklist', 'note', 'notes', 'autorole', 'welcome'
 ]);
 
 function isReservedCommandName(name) {
@@ -2478,20 +2400,6 @@ async function handlePrefixCommand(message) {
         try { target = await client.users.fetch(id); }
         catch { return message.reply({ embeds: [EmbedManager.error('Errore', 'Utente non trovato.')] }); }
         return handleModlogs(message, target, false);
-      }
-      case 'lobby':
-        return handleLobbyPrefix(message, args, storage.db, log);
-      case 'dashboard': {
-        if (!isAdmin(member))
-          return message.reply({ embeds: [EmbedManager.error('Accesso Negato', 'Solo Admin.')] });
-        const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId('create_lobby').setLabel('Lobby semplice').setStyle(ButtonStyle.Secondary),
-          new ButtonBuilder().setCustomId('create_advanced_lobby').setLabel('Lobby avanzata').setStyle(ButtonStyle.Primary)
-        );
-        return channel.send({
-          embeds: [EmbedManager.info('Crea Lobby', 'Semplice: chat + vocale. Avanzata: registration, dropmap, code, chat, staff, unreg, fills e vocale.')],
-          components: [row]
-        });
       }
       case 'bl':
       case 'blacklist': {
@@ -2970,19 +2878,6 @@ async function handleSlashCommand(interaction) {
       });
     }
 
-    case 'dashboard': {
-      if (!isAdmin(member))
-        return safeReply(interaction, { embeds: [EmbedManager.error('Accesso Negato', 'Solo Admin.')], ephemeral: true });
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('create_lobby').setLabel('Lobby semplice').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('create_advanced_lobby').setLabel('Lobby avanzata').setStyle(ButtonStyle.Primary)
-      );
-      return interaction.reply({
-        embeds: [EmbedManager.info('Crea Lobby', 'Semplice: chat + vocale. Avanzata: registration, dropmap, code, chat, staff, unreg, fills e vocale.')],
-        components: [row]
-      });
-    }
-
     case 'blacklist': {
       const sub = interaction.options.getSubcommand();
 
@@ -3094,52 +2989,9 @@ async function handleSlashCommand(interaction) {
   }
 }
 
-// ==================== BUTTONS ====================
-async function createAdvancedLobbyInteraction(interaction) {
-  const user = interaction.user;
-  const guild = interaction.guild;
-  const botMember = guild.members.me;
-  if (!botMember?.permissions.has(PermissionsBitField.Flags.ManageChannels)) {
-    return safeReply(interaction, {
-      embeds: [EmbedManager.error('Permessi Insufficienti', 'Il bot non ha il permesso di gestire canali.')],
-      ephemeral: true
-    });
-  }
-
-  await interaction.deferReply({ ephemeral: true });
-  try {
-    const { category, channels } = await createAdvancedLobby(guild, interaction.member, user.username, log, storage.db);
-    const embed = EmbedManager.success('Lobby avanzata creata', `Struttura pronta per ${user}.`)
-      .addFields(
-        { name: 'Categoria', value: category.name, inline: true },
-        { name: 'Registration', value: `${channels.reg}`, inline: true },
-        { name: 'Vocale', value: `${channels.voice}`, inline: true }
-      );
-    return interaction.editReply({ embeds: [embed] });
-  } catch (err) {
-    if (err && err.message === 'EXISTS') {
-      return interaction.editReply({
-        embeds: [EmbedManager.error('Lobby Esistente', 'Hai già una lobby avanzata con questo nome.')]
-      });
-    }
-    log.err('createAdvancedLobby', err);
-    return interaction.editReply({
-      embeds: [EmbedManager.error('Errore', 'Errore nella creazione della lobby avanzata.')]
-    });
-  }
-}
-
 async function handleButton(interaction) {
   if (interaction.customId === 'create_ticket') return createTicket(interaction, interaction.user);
   if (interaction.customId === 'close_ticket') return closeTicket(interaction, interaction.user);
-  if (interaction.customId === 'create_lobby') return createLobby(interaction);
-  if (interaction.customId === 'create_advanced_lobby') return createAdvancedLobbyInteraction(interaction);
-
-  if (interaction.customId.startsWith('adv_')) {
-    const handled = await handleAdvancedLobbyButton(interaction, storage.db, log);
-    if (handled !== false) return;
-  }
-  if (await handleLobbyButton(interaction, storage.db, log)) return;
 
   if (interaction.customId === 'claim_ticket') {
     const ch = interaction.channel;
@@ -3200,12 +3052,7 @@ client.once(Events.ClientReady, () => {
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
-      // 1. Controlla se è il comando /lobby
-      if (interaction.commandName === 'lobby') {
-        return await handleLobbyCommand(interaction, storage.db, log);
-      }
-
-      // 2. Controlla le feature
+      // Controlla le feature
       for (const feature of features) {
         if (feature.handleSlash && feature.slashCommands?.some(c => c.name === interaction.commandName)) {
           const ctx = { client, storage, log, EmbedManager, safeReply, safeReplySource, hasStaffOrAdmin, isAdmin, modLog: (guild, data) => ModLogModule.logUserAction(guild, data) };
@@ -3213,7 +3060,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
       }
       
-      // 3. Altrimenti usa il gestore predefinito
+      // Altrimenti usa il gestore predefinito
       await handleSlashCommand(interaction);
 
     } else if (interaction.isButton()) {
@@ -3251,7 +3098,7 @@ async function registerSlashCommands(clientId, token) {
   const rest = new REST({ version: '10' }).setToken(token);
   try {
     log.info('🔄 Pulizia e registrazione slash commands...');
-    const commandsData = [...slashCommands.map(c => c.toJSON()), lobbyCommandBuilder.toJSON()];
+    const commandsData = slashCommands.map(c => c.toJSON());
 
     if (GUILD_ID) {
       try {
