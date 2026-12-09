@@ -320,47 +320,74 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     return inviteUrl;
   }
 
+  function saveBlacklistGuildStatus(targetId, guild, status, error = null) {
+    try { storage.setBlacklistGuildStatus(targetId, guild.id, status, error); }
+    catch (err) { log.err(`salvataggio stato blacklist ${guild.name}`, err); }
+  }
+
+  function blacklistBanFailureReason(err) {
+    const code = Number(err?.code || err?.rawError?.code);
+    if (code === 50013 || err?.status === 403) return 'Permessi insufficienti: controlla Banna Membri';
+    if (code === 50001) return 'Accesso al server mancante';
+    if (code === 10013) return 'Utente Discord non trovato';
+    return `Errore Discord${code ? ` (${code})` : ''}`;
+  }
+
+  async function blacklistBanInGuild(targetId, username, reason, mod, guild) {
+    try {
+      const existingBan = await guild.bans.fetch(targetId).catch(() => null);
+      if (existingBan) {
+        saveBlacklistGuildStatus(targetId, guild, 'already_banned');
+        return { status: 'already-banned', guild: guild.name };
+      }
+      if (!guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        const error = 'Il bot non ha il permesso Banna Membri';
+        saveBlacklistGuildStatus(targetId, guild, 'failed', error);
+        return { status: 'failed', guild: guild.name, reason: error };
+      }
+      await guild.members.ban(targetId, { reason: `[BLACKLIST GLOBALE] ${reason}` });
+      saveBlacklistGuildStatus(targetId, guild, 'banned');
+      await logMod(guild, {
+        type: 'Blacklist Ban', title: 'Ban Globale (Blacklist)', targetId,
+        target: `${username} (${targetId})`, moderator: mod.label, reason
+      });
+      return { status: 'banned', guild: guild.name };
+    } catch (err) {
+      log.err(`ban ${guild.name}`, err);
+      const error = blacklistBanFailureReason(err);
+      saveBlacklistGuildStatus(targetId, guild, 'failed', error);
+      return { status: 'failed', guild: guild.name, reason: error };
+    }
+  }
+
   // Blacklist globale: DB + DM + ban su tutti i server in cui il bot è presente
   async function blacklistAddFull(targetId, username, reason, mod) {
     storage.addToBlacklist(targetId, username, reason, mod.id, mod.name);
     await dmUser(targetId, { embeds: [makeEmbed('Aggiunto alla Blacklist Globale', `Sei stato aggiunto alla blacklist globale.\n**Motivo:** ${reason}`, 0x8B0000)] });
-    let bannedIn = 0;
-    let alreadyBannedIn = 0;
-    let failedIn = 0;
-    const failedServers = [];
+    const results = [];
     for (const guild of client.guilds.cache.values()) {
-      try {
-        const existingBan = await guild.bans.fetch(targetId).catch(() => null);
-        if (existingBan) {
-          alreadyBannedIn++;
-          continue;
-        }
-        if (!guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-          failedIn++;
-          failedServers.push({ guild: guild.name, reason: 'Il bot non ha il permesso Banna Membri' });
-          continue;
-        }
-        await guild.members.ban(targetId, { reason: `[BLACKLIST GLOBALE] ${reason}` });
-        bannedIn++;
-        await logMod(guild, {
-          type: 'Blacklist Ban', title: 'Ban Globale (Blacklist)', targetId,
-          target: `${username} (${targetId})`, moderator: mod.label, reason
-        });
-      } catch (err) {
-        failedIn++;
-        log.err(`ban ${guild.name}`, err);
-        const code = Number(err?.code || err?.rawError?.code);
-        const reason = code === 50013 || err?.status === 403
-          ? 'Permessi insufficienti: controlla Banna Membri'
-          : code === 50001
-            ? 'Accesso al server mancante'
-            : code === 10013
-              ? 'Utente Discord non trovato'
-              : `Errore Discord${code ? ` (${code})` : ''}`;
-        failedServers.push({ guild: guild.name, reason });
-      }
+      results.push(await blacklistBanInGuild(targetId, username, reason, mod, guild));
     }
-    return { bannedIn, alreadyBannedIn, failedIn, failedServers };
+    const bannedIn = results.filter(result => result.status === 'banned').length;
+    const alreadyBannedIn = results.filter(result => result.status === 'already-banned').length;
+    const failedServers = results.filter(result => result.status === 'failed');
+    return { bannedIn, alreadyBannedIn, failedIn: failedServers.length, failedServers };
+  }
+
+  async function retryBlacklistBans(targetId, mod) {
+    const entry = storage.getBlacklistEntry(targetId);
+    if (!entry) throw new Error('Utente non in blacklist');
+    const previous = new Map(storage.getBlacklistGuildStatuses(targetId).map(status => [status.guild_id, status.status]));
+    const results = [];
+    for (const guild of client.guilds.cache.values()) {
+      const status = previous.get(guild.id);
+      if (status === 'banned' || status === 'already_banned') continue;
+      results.push(await blacklistBanInGuild(targetId, entry.username, entry.reason, mod, guild));
+    }
+    const bannedIn = results.filter(result => result.status === 'banned').length;
+    const alreadyBannedIn = results.filter(result => result.status === 'already-banned').length;
+    const failedServers = results.filter(result => result.status === 'failed');
+    return { attempted: results.length, bannedIn, alreadyBannedIn, failedIn: failedServers.length, failedServers };
   }
 
   // Rimozione dalla blacklist: DB + unban su tutti i server + DM (come il bot)
@@ -618,7 +645,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       ]],
       ['global_blacklist', ['/api/blacklist', '/api/export/blacklist']],
       ['tickets', ['/tickets', '/api/tickets', '/api/ticketpanel']],
-      ['settings', ['/commands', '/config', '/prefix', '/api/commands', '/api/config', '/api/welcome', '/api/prefix']],
+      ['settings', ['/commands', '/config', '/prefix', '/bot-status', '/api/commands', '/api/config', '/api/welcome', '/api/prefix', '/api/bot-permissions']],
       ['analytics', ['/charts', '/top', '/staff-activity', '/api/charts', '/api/top', '/api/staff-activity']],
       ['communications', ['/messages', '/reminders', '/api/messages', '/api/reminders']],
       ['audit', ['/access-logs', '/api/access-logs', '/api/export/access-logs', '/api/export/full-backup']]
@@ -852,7 +879,25 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/api/blacklist', requireAuth, async (req, res) => {
     try {
       if (!(await canUseGlobalBlacklist(req.session.user.id))) return res.status(403).json({ error: 'Non puoi vedere la blacklist globale' });
-      res.json(storage.getAllBlacklist());
+      const statusesByUser = new Map();
+      for (const status of storage.getAllBlacklistGuildStatuses()) {
+        if (!statusesByUser.has(status.user_id)) statusesByUser.set(status.user_id, new Map());
+        statusesByUser.get(status.user_id).set(status.guild_id, status);
+      }
+      const guilds = [...client.guilds.cache.values()];
+      res.json(storage.getAllBlacklist().map(entry => ({
+        ...entry,
+        guildStatuses: guilds.map(guild => {
+          const status = statusesByUser.get(entry.user_id)?.get(guild.id);
+          return {
+            guild_id: guild.id,
+            guild_name: guild.name,
+            status: status?.status || 'unknown',
+            error: status?.error || null,
+            updated_at: status?.updated_at || null
+          };
+        })
+      })));
     } catch (e) { apiError(res, e); }
   });
   app.post('/api/blacklist', actionLimiter, requireAuth, async (req, res) => {
@@ -864,6 +909,15 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     try {
       if (storage.isBlacklisted(data.userId)) return res.status(409).json({ error: 'Già in blacklist' });
       const result = await blacklistAddFull(data.userId, data.username, data.reason, dashActor(req));
+      res.json({ ok: true, ...result });
+    } catch (e) { apiError(res, e); }
+  });
+  app.post('/api/blacklist/:userId/retry', actionLimiter, requireAuth, async (req, res) => {
+    if (!/^\d{17,20}$/.test(req.params.userId)) return res.status(400).json({ error: 'ID non valido' });
+    if (!(await canUseGlobalBlacklist(req.session.user.id))) return res.status(403).json({ error: 'Non puoi gestire la blacklist globale' });
+    try {
+      if (!storage.isBlacklisted(req.params.userId)) return res.status(404).json({ error: 'Utente non in blacklist' });
+      const result = await retryBlacklistBans(req.params.userId, dashActor(req));
       res.json({ ok: true, ...result });
     } catch (e) { apiError(res, e); }
   });
@@ -1060,6 +1114,29 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       storage.setCommandPrefix(req.params.guildId, data.prefix);
       res.json({ ok: true, prefix: data.prefix });
     } catch (e) { apiError(res, e); }
+  });
+  app.get('/api/bot-permissions', requireAuth, async (req, res) => {
+    try {
+      const allowed = await allowedGuildIds(req.session.user.id, 'settings');
+      const guilds = [...allowed]
+        .map(id => client.guilds.cache.get(id))
+        .filter(Boolean)
+        .map(guild => {
+          const botMember = guild.members.me;
+          return {
+            id: guild.id,
+            name: guild.name,
+            botPresent: !!botMember,
+            permissions: {
+              banMembers: botMember ? botMember.permissions.has(PermissionsBitField.Flags.BanMembers) : null,
+              manageMessages: botMember ? botMember.permissions.has(PermissionsBitField.Flags.ManageMessages) : null,
+              manageRoles: botMember ? botMember.permissions.has(PermissionsBitField.Flags.ManageRoles) : null
+            }
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      res.json(guilds);
+    } catch (e) { apiError(res, e, 'Impossibile controllare i permessi del bot'); }
   });
 
   app.get('/api/welcome/:guildId', requireAuth, async (req, res) => {
@@ -1589,7 +1666,31 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
         }
       }
       const byTypeMap = logs.reduce((acc, l) => { acc[l.type] = (acc[l.type] || 0) + 1; return acc; }, {});
-      res.json({ userId, logs, notes, blacklist: blacklistEntry, tickets, byType: Object.entries(byTypeMap).map(([type, c]) => ({ type, c })) });
+      const guildName = guildId => client.guilds.cache.get(guildId)?.name || (guildId ? `Server ${guildId}` : 'Server non specificato');
+      const timeline = [
+        ...logs.map(log => ({
+          id: `log-${log.id}`,
+          kind: 'log',
+          type: log.type || 'Azione',
+          timestamp: log.timestamp,
+          guildName: guildName(log.guild_id),
+          moderator: log.moderator || 'Sistema',
+          reason: log.reason || '',
+          duration: log.duration || '',
+          channel: log.channel || ''
+        })),
+        ...notes.map(note => ({
+          id: `note-${note.id}`,
+          kind: 'note',
+          type: 'Nota staff',
+          timestamp: note.created_at,
+          guildName: guildName(note.guild_id),
+          moderator: note.author_tag || 'Staff',
+          reason: note.content,
+          noteId: note.id
+        }))
+      ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      res.json({ userId, logs, notes, timeline, blacklist: blacklistEntry, tickets, byType: Object.entries(byTypeMap).map(([type, c]) => ({ type, c })) });
     } catch (e) { apiError(res, e, 'Errore caricamento utente'); }
   });
 
@@ -2128,6 +2229,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/commands', requireAuth, pageHandler('commands'));
   app.get('/config', requireAuth, pageHandler('config'));
   app.get('/prefix', requireAuth, pageHandler('prefix'));
+  app.get('/bot-status', requireAuth, pageHandler('botStatus'));
   app.get('/charts', requireAuth, pageHandler('charts'));
   app.get('/top', requireAuth, pageHandler('top'));
   app.get('/staff-activity', requireAuth, pageHandler('staffActivity'));
@@ -2188,6 +2290,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     commands: 'Comandi',
     config: 'Configurazione',
     prefix: 'Prefisso comandi',
+    botStatus: 'Permessi bot',
     charts: 'Grafici',
     top: 'Classifiche',
     staffActivity: 'Attività staff',
@@ -2221,6 +2324,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       { href: '/commands', page: 'commands', feature: 'settings', icon: '🔧', label: 'Comandi' },
       { href: '/config', page: 'config', feature: 'settings', icon: '⚙️', label: 'Config' },
       { href: '/prefix', page: 'prefix', feature: 'settings', icon: '⌨️', label: 'Prefisso' },
+      { href: '/bot-status', page: 'botStatus', feature: 'settings', icon: '🛡️', label: 'Permessi bot' },
       { href: '/reminders', page: 'reminders', feature: 'communications', icon: '⏰', label: 'Reminder' },
       { href: '/messages', page: 'messages', feature: 'communications', icon: '✉️', label: 'Messaggi' }
     ] },
@@ -2277,6 +2381,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     commands: () => renderCommandsContent(),
     config: () => renderConfigContent(),
     prefix: () => renderPrefixContent(),
+    botStatus: () => renderBotStatusContent(),
     charts: () => renderChartsContent(),
     top: () => renderTopContent(),
     staffActivity: () => renderStaffActivityContent(security),
@@ -2303,10 +2408,10 @@ function renderLayout(user, page, params = {}, security = {}) {
       'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Ticket', 'nav.config': 'Config', 'nav.prefix': 'Prefisso',
       'nav.charts': 'Grafici', 'nav.resources': 'Risorse', 'nav.top': 'Classifiche', 'nav.staffActivity': 'Attività staff', 'nav.search': 'Ricerca',
       'nav.notes': 'Note', 'nav.userActions': 'Gestione Utenti', 'nav.accesslogs': 'Accessi',
-      'nav.commands': 'Comandi', 'nav.reminders': 'Reminder', 'nav.messages': 'Messaggi', 'nav.permissions': 'Permessi',
+      'nav.commands': 'Comandi', 'nav.reminders': 'Reminder', 'nav.messages': 'Messaggi', 'nav.permissions': 'Permessi', 'nav.botStatus': 'Permessi bot',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderazione', 'section.bot': 'Bot', 'section.admin': 'Amministrazione',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Note', 'page.tickets': 'Ticket',
-      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.prefix': 'Prefisso comandi', 'page.charts': 'Grafici', 'page.top': 'Classifiche', 'page.staffActivity': 'Attività staff',
+      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.prefix': 'Prefisso comandi', 'page.botStatus': 'Permessi bot', 'page.charts': 'Grafici', 'page.top': 'Classifiche', 'page.staffActivity': 'Attività staff',
       'page.user': 'Profilo utente', 'page.search': 'Ricerca', 'page.accesslogs': 'Log accessi', 'page.messages': 'Messaggi',
       'page.userActions': 'Gestione utenti', 'page.reminders': 'Reminder', 'page.permissions': 'Permessi dashboard', 'page.resources': 'Risorse',
       'ui.changeLanguage': 'Cambia lingua', 'ui.openTools': 'Apri tutti gli strumenti', 'ui.closeTools': 'Chiudi navigazione',
@@ -2378,10 +2483,10 @@ function renderLayout(user, page, params = {}, security = {}) {
       'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Tickets', 'nav.config': 'Settings', 'nav.prefix': 'Prefix',
       'nav.charts': 'Analytics', 'nav.resources': 'Resources', 'nav.top': 'Leaderboards', 'nav.staffActivity': 'Staff Activity', 'nav.search': 'Search',
       'nav.notes': 'Notes', 'nav.userActions': 'User Tools', 'nav.accesslogs': 'Access Logs',
-      'nav.commands': 'Commands', 'nav.reminders': 'Reminders', 'nav.messages': 'Messages', 'nav.permissions': 'Permissions',
+      'nav.commands': 'Commands', 'nav.reminders': 'Reminders', 'nav.messages': 'Messages', 'nav.permissions': 'Permissions', 'nav.botStatus': 'Bot permissions',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderation', 'section.bot': 'Bot', 'section.admin': 'Administration',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Notes', 'page.tickets': 'Tickets',
-      'page.commands': 'Commands', 'page.config': 'Settings', 'page.prefix': 'Command prefix', 'page.charts': 'Analytics', 'page.top': 'Leaderboards', 'page.staffActivity': 'Staff Activity',
+      'page.commands': 'Commands', 'page.config': 'Settings', 'page.prefix': 'Command prefix', 'page.botStatus': 'Bot permissions', 'page.charts': 'Analytics', 'page.top': 'Leaderboards', 'page.staffActivity': 'Staff Activity',
       'page.user': 'User profile', 'page.search': 'Search', 'page.accesslogs': 'Access logs', 'page.messages': 'Messages',
       'page.userActions': 'User tools', 'page.reminders': 'Reminders', 'page.permissions': 'Dashboard permissions', 'page.resources': 'Resources',
       'ui.changeLanguage': 'Change language', 'ui.openTools': 'Open all tools', 'ui.closeTools': 'Close navigation',
@@ -3327,9 +3432,46 @@ function renderDashboardContent(security = {}) {
     const el = document.getElementById('blacklist-content');
     if (!res.ok) { el.innerHTML = '<p class="error">' + esc(list.error || 'Blacklist non disponibile') + '</p>'; return; }
     if (!list.length) { el.innerHTML = '<p class="loading">Nessun utente in blacklist.</p>'; return; }
-    el.innerHTML = '<table><thead><tr><th style="width:30px;"><input type="checkbox" id="bl-select-all" onclick="toggleAllBL()"></th><th>Utente</th><th>Motivo</th><th>Aggiunto da</th><th></th></tr></thead><tbody>' +
-      list.map(e => '<tr><td><input type="checkbox" class="bl-check" value="' + esc(e.user_id) + '"></td><td><a class="user-link" href="/user/' + esc(e.user_id) + '">' + esc(e.username) + '</a><br><small style="color:#666">' + esc(e.user_id) + '</small></td><td>' + esc(e.reason) + '</td><td>' + esc(e.moderator_tag) + '</td><td><button class="danger small" onclick="removeBL(\\'' + esc(e.user_id) + '\\')">Rimuovi</button></td></tr>').join('') +
+    el.innerHTML = '<table><thead><tr><th style="width:30px;"><input type="checkbox" id="bl-select-all" onclick="toggleAllBL()"></th><th>Utente</th><th>Stato ban</th><th>Motivo</th><th>Aggiunto da</th><th></th></tr></thead><tbody>' +
+      list.map(e => {
+        const statuses = Array.isArray(e.guildStatuses) ? e.guildStatuses : [];
+        const failed = statuses.filter(status => status.status === 'failed').length;
+        const unverified = statuses.filter(status => status.status === 'unknown').length;
+        const banned = statuses.filter(status => status.status === 'banned').length;
+        const alreadyBanned = statuses.filter(status => status.status === 'already_banned').length;
+        const summary = failed || unverified
+          ? failed + ' falliti · ' + unverified + ' da verificare'
+          : banned + alreadyBanned + ' server bannati';
+        const details = statuses.map(status => {
+          const label = status.status === 'banned' ? 'Ban eseguito'
+            : status.status === 'already_banned' ? 'Già bannato'
+              : status.status === 'failed' ? 'Fallito: ' + (status.error || 'errore Discord')
+                : 'Non verificato';
+          return '<li><strong>' + esc(status.guild_name) + '</strong>: ' + esc(label) + '</li>';
+        }).join('');
+        const retry = failed || unverified
+          ? '<button class="secondary small" onclick="retryBlacklistBans(\\'' + esc(e.user_id) + '\\')">Riprova ban</button>'
+          : '';
+        return '<tr><td><input type="checkbox" class="bl-check" value="' + esc(e.user_id) + '"></td>' +
+          '<td><a class="user-link" href="/user/' + esc(e.user_id) + '">' + esc(e.username) + '</a><br><small style="color:#666">' + esc(e.user_id) + '</small></td>' +
+          '<td><details><summary>' + esc(summary) + '</summary><ul>' + details + '</ul></details>' + retry + '</td>' +
+          '<td>' + esc(e.reason) + '</td><td>' + esc(e.moderator_tag) + '</td>' +
+          '<td><button class="danger small" onclick="removeBL(\\'' + esc(e.user_id) + '\\')">Rimuovi</button></td></tr>';
+      }).join('') +
       '</tbody></table>';
+  }
+  async function retryBlacklistBans(userId) {
+    const response = await apiFetch('/api/blacklist/' + encodeURIComponent(userId) + '/retry', { method: 'POST' });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      alert('❌ ' + (result.error || 'Retry non riuscito'));
+      return;
+    }
+    const details = (result.failedServers || []).map(item => item.guild + ': ' + item.reason).join('\\n');
+    const message = 'Retry completato: ' + result.bannedIn + ' ban eseguiti, ' +
+      result.alreadyBannedIn + ' già bannati, ' + result.failedIn + ' falliti.';
+    alert(message + (details ? '\\n\\n' + details : ''));
+    await loadBlacklist();
   }
   function toggleAllBL() {
     const checked = document.getElementById('bl-select-all').checked;
@@ -4724,6 +4866,60 @@ function renderPrefixContent() {
   </script>`;
 }
 
+function renderBotStatusContent() {
+  return `
+  <section class="section">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div>
+        <h2>🛡️ Permessi del bot</h2>
+        <p style="color:#888;font-size:13px;margin:6px 0 0;">Controlla se il bot ha i permessi base per moderare nei server che puoi gestire.</p>
+      </div>
+      <button class="secondary small" onclick="loadBotPermissions()">Aggiorna controllo</button>
+    </div>
+    <p class="tool-subtitle">Le autorizzazioni specifiche di un canale possono comunque limitare le azioni anche quando il permesso server è presente.</p>
+    <div id="bot-permissions-content" class="loading" aria-live="polite">Controllo permessi...</div>
+  </section>
+  <style>
+    .bot-perm-state { display:inline-flex; min-width:90px; justify-content:center; padding:5px 9px; border-radius:99px; font-size:11px; font-weight:700; }
+    .bot-perm-ok { color:#8ee0ad; background:rgba(64,190,115,.13); }
+    .bot-perm-no { color:#ff9ba5; background:rgba(239,71,87,.13); }
+    .bot-perm-unknown { color:#d5c28c; background:rgba(206,166,83,.12); }
+  </style>
+  <script>
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function botPermissionState(value) {
+    if (value === true) return '<span class="bot-perm-state bot-perm-ok">Disponibile</span>';
+    if (value === false) return '<span class="bot-perm-state bot-perm-no">Mancante</span>';
+    return '<span class="bot-perm-state bot-perm-unknown">Non disponibile</span>';
+  }
+  async function loadBotPermissions() {
+    const content = document.getElementById('bot-permissions-content');
+    content.className = 'loading';
+    content.textContent = 'Controllo permessi...';
+    try {
+      const response = await apiFetch('/api/bot-permissions');
+      const guilds = await response.json().catch(() => []);
+      if (!response.ok) throw new Error(guilds.error || 'Impossibile controllare i permessi');
+      content.className = '';
+      if (!guilds.length) {
+        content.innerHTML = '<p class="loading">Nessun server con permesso di configurazione disponibile.</p>';
+        return;
+      }
+      content.innerHTML = '<div class="tool-table-wrap"><table><thead><tr><th>Server</th><th>Banna Membri</th><th>Gestisci Messaggi</th><th>Gestisci Ruoli</th></tr></thead><tbody>' +
+        guilds.map(guild => '<tr><td>' + esc(guild.name) + '</td>' +
+          '<td>' + botPermissionState(guild.permissions.banMembers) + '</td>' +
+          '<td>' + botPermissionState(guild.permissions.manageMessages) + '</td>' +
+          '<td>' + botPermissionState(guild.permissions.manageRoles) + '</td></tr>').join('') +
+        '</tbody></table></div>';
+    } catch (error) {
+      content.className = 'error';
+      content.textContent = error.message || 'Impossibile controllare i permessi';
+    }
+  }
+  loadBotPermissions();
+  </script>`;
+}
+
 function renderStaffActivityContent(security = {}) {
   const permissions = new Set(security.permissions || []);
   return `
@@ -5023,10 +5219,23 @@ function renderUserContent(userId) {
     .member-server-roles small { color:#918d84; font-size:10px; }
     .member-role-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
     .member-role-chip { padding:5px 9px; border:1px solid rgba(220,184,102,.18); border-radius:99px; background:rgba(190,146,54,.08); color:#e2d5b5; font-size:10px; }
+    .user-case-filters { display:flex; flex-wrap:wrap; gap:8px; }
+    .user-case-filters input, .user-case-filters select { min-width:170px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:#0c0e16; color:var(--text); font:inherit; font-size:11px; }
+    .case-timeline { display:grid; gap:9px; }
+    .case-entry { padding:13px 15px; border:1px solid var(--border); border-radius:11px; background:rgba(255,255,255,.018); }
+    .case-entry-head, .case-entry-meta { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+    .case-entry-head { justify-content:space-between; margin-bottom:8px; }
+    .case-entry-title { color:var(--text); font-size:12px; font-weight:700; }
+    .case-entry time, .case-entry-meta { color:var(--muted); font-size:10px; }
+    .case-entry-reason { margin:0 0 9px; color:#d5d5db; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .case-entry-meta span { overflow-wrap:anywhere; }
+    .case-note-delete { margin-left:auto; }
     @media(max-width:650px) {
       .member-profile-card { align-items:flex-start; flex-wrap:wrap; gap:13px; padding:18px; }
       .member-profile-card > img { width:58px; height:58px; flex-basis:58px; }
       .member-profile-meta { width:100%; padding:11px 0 0; border-top:1px solid rgba(190,164,111,.15); border-left:0; }
+      .user-case-filters { width:100%; }
+      .user-case-filters input, .user-case-filters select { flex:1; min-width:0; }
     }
   </style>
   <section class="section">
@@ -5051,15 +5260,23 @@ function renderUserContent(userId) {
     <div class="chart-box" style="max-width:400px;margin:0 auto;"><canvas id="user-chart"></canvas></div>
   </div>
 
-  <div class="section">
-    <h2>📋 Mod Logs</h2>
-    <div id="user-logs-content" class="loading">Caricamento...</div>
-  </div>
-
-  <div class="section">
-    <h2>📝 Note</h2>
-    <div id="user-notes-content" class="loading">Caricamento...</div>
-  </div>
+  <section class="section user-case-section">
+    <div class="tool-heading">
+      <div><h2>🗂️ Fascicolo moderazione</h2><p class="tool-subtitle">Cronologia unica di ban, warn, timeout, log e note staff nei server accessibili.</p></div>
+      <div class="user-case-filters">
+        <input id="case-search" type="search" maxlength="100" placeholder="Cerca azione, motivo, moderatore o server..." oninput="renderCaseTimeline()">
+        <select id="case-filter" onchange="renderCaseTimeline()" aria-label="Filtra cronologia">
+          <option value="all">Tutte le attività</option>
+          <option value="log">Solo log</option>
+          <option value="note">Solo note</option>
+          <option value="ban">Ban</option>
+          <option value="warn">Warn</option>
+          <option value="timeout">Timeout</option>
+        </select>
+      </div>
+    </div>
+    <div id="user-case-timeline" class="loading" aria-live="polite">Caricamento cronologia...</div>
+  </section>
 
   <div class="section">
     <h2>🎫 Ticket Aperti</h2>
@@ -5070,6 +5287,7 @@ function renderUserContent(userId) {
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   const USER_ID = ${safeJson(userId)};
   let chartInstance = null;
+  let userTimeline = [];
 
   async function loadUser() {
     loadUserProfile();
@@ -5103,20 +5321,46 @@ function renderUserContent(userId) {
       document.getElementById('user-chart').parentElement.innerHTML = '<p class="loading">Nessuna azione.</p>';
     }
 
-    const logsEl = document.getElementById('user-logs-content');
-    if (!data.logs.length) logsEl.innerHTML = '<p class="loading">Nessun log.</p>';
-    else logsEl.innerHTML = '<table><thead><tr><th>Data</th><th>Tipo</th><th>Moderatore</th><th>Motivo</th><th>Durata</th></tr></thead><tbody>' +
-      data.logs.map(l => '<tr><td>' + esc(new Date(l.timestamp).toLocaleString('it-IT')) + '</td><td><span class="badge ' + esc((l.type || 'default').toLowerCase()) + '">' + esc(l.type || '-') + '</span></td><td>' + esc(l.moderator || '-') + '</td><td>' + esc(l.reason || '-') + '</td><td>' + esc(l.duration || '-') + '</td></tr>').join('') + '</tbody></table>';
-
-    const notesEl = document.getElementById('user-notes-content');
-    if (!data.notes.length) notesEl.innerHTML = '<p class="loading">Nessuna nota.</p>';
-    else notesEl.innerHTML = '<table><thead><tr><th>#</th><th>Autore</th><th>Contenuto</th><th>Data</th><th></th></tr></thead><tbody>' +
-      data.notes.map(n => '<tr><td>' + esc(n.id) + '</td><td>' + esc(n.author_tag) + '</td><td>' + esc(n.content) + '</td><td>' + esc(new Date(n.created_at).toLocaleString('it-IT')) + '</td><td><button class="danger small" onclick="deleteNote(' + esc(n.id) + ')">Elimina</button></td></tr>').join('') + '</tbody></table>';
+    userTimeline = Array.isArray(data.timeline) ? data.timeline : [];
+    renderCaseTimeline();
 
     const ticketsEl = document.getElementById('user-tickets-content');
     if (!data.tickets.length) ticketsEl.innerHTML = '<p class="loading">Nessun ticket aperto.</p>';
     else ticketsEl.innerHTML = '<table><thead><tr><th>Server</th><th>Canale</th><th>Claim</th><th>Priorità</th><th></th></tr></thead><tbody>' +
       data.tickets.map(t => '<tr><td>' + esc(t.guild) + '</td><td>#' + esc(t.channel) + '</td><td>' + esc(t.claimedBy || '-') + '</td><td>' + esc(t.priority || '-') + '</td><td><button class="danger small" onclick="closeTicket(\\'' + esc(t.channelId) + '\\')">Chiudi</button></td></tr>').join('') + '</tbody></table>';
+  }
+
+  function renderCaseTimeline() {
+    const container = document.getElementById('user-case-timeline');
+    const query = (document.getElementById('case-search').value || '').trim().toLowerCase();
+    const filter = document.getElementById('case-filter').value;
+    const entries = userTimeline.filter(entry => {
+      const type = String(entry.type || '').toLowerCase();
+      const matchesFilter = filter === 'all' ||
+        filter === entry.kind ||
+        (filter === 'ban' && type.includes('ban')) ||
+        (filter === 'warn' && type.includes('warn')) ||
+        (filter === 'timeout' && type.includes('timeout'));
+      const haystack = [entry.type, entry.guildName, entry.moderator, entry.reason, entry.duration, entry.channel].join(' ').toLowerCase();
+      return matchesFilter && (!query || haystack.includes(query));
+    });
+    if (!entries.length) {
+      container.innerHTML = '<p class="loading">' + (userTimeline.length ? 'Nessuna attività corrisponde ai filtri.' : 'Nessuna attività registrata per questo membro.') + '</p>';
+      return;
+    }
+    container.innerHTML = '<div class="case-timeline">' + entries.map(entry => {
+      const date = new Date(entry.timestamp);
+      const dateLabel = Number.isNaN(date.getTime()) ? 'Data non disponibile' : date.toLocaleString(document.documentElement.lang);
+      const details = [entry.guildName, entry.moderator, entry.duration ? 'Durata: ' + entry.duration : '', entry.channel ? 'Canale: ' + entry.channel : ''].filter(Boolean);
+      const deleteButton = entry.kind === 'note'
+        ? '<button class="danger small case-note-delete" onclick="deleteNote(' + Number(entry.noteId) + ')">Elimina nota</button>'
+        : '';
+      return '<article class="case-entry"><div class="case-entry-head"><strong class="case-entry-title">' +
+        esc(entry.type) + (entry.kind === 'note' ? ' · Nota' : '') + '</strong><time>' + esc(dateLabel) +
+        '</time></div><p class="case-entry-reason">' + esc(entry.reason || 'Nessun motivo registrato') +
+        '</p><div class="case-entry-meta">' + details.map(detail => '<span>' + esc(detail) + '</span>').join('') +
+        deleteButton + '</div></article>';
+    }).join('') + '</div>';
   }
 
   async function loadUserProfile() {
