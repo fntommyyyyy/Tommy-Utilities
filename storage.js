@@ -58,6 +58,16 @@ class StorageService {
         added_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS blacklist_guild_status (
+        user_id TEXT NOT NULL,
+        guild_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('banned', 'already_banned', 'failed')),
+        error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, guild_id),
+        FOREIGN KEY (user_id) REFERENCES blacklist(user_id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS guild_config (
         guild_id TEXT PRIMARY KEY,
         autorole_id TEXT,
@@ -272,6 +282,21 @@ class StorageService {
     `);
     this._blDelete = this.db.prepare('DELETE FROM blacklist WHERE user_id = ?');
     this._blCount = this.db.prepare('SELECT COUNT(*) as c FROM blacklist');
+    this._blGuildStatusUpsert = this.db.prepare(`
+      INSERT INTO blacklist_guild_status (user_id, guild_id, status, error, updated_at)
+      VALUES (@userId, @guildId, @status, @error, @updatedAt)
+      ON CONFLICT(user_id, guild_id) DO UPDATE SET
+        status = excluded.status,
+        error = excluded.error,
+        updated_at = excluded.updated_at
+    `);
+    this._blGuildStatusesByUser = this.db.prepare(
+      'SELECT * FROM blacklist_guild_status WHERE user_id = ? ORDER BY updated_at DESC'
+    );
+    this._allBlGuildStatuses = this.db.prepare(
+      'SELECT * FROM blacklist_guild_status ORDER BY updated_at DESC'
+    );
+    this._blGuildStatusesDelete = this.db.prepare('DELETE FROM blacklist_guild_status WHERE user_id = ?');
 
     // ===== GUILD CONFIG =====
     this._getConfig = this.db.prepare('SELECT * FROM guild_config WHERE guild_id = ?');
@@ -494,7 +519,22 @@ class StorageService {
     this._blInsert.run({ userId, username, reason, moderatorId, moderatorTag, addedAt: new Date().toISOString() });
     return true;
   }
-  removeFromBlacklist(userId) { return this._blDelete.run(userId).changes > 0; }
+  removeFromBlacklist(userId) {
+    const removed = this._blDelete.run(userId).changes > 0;
+    if (removed) this._blGuildStatusesDelete.run(userId);
+    return removed;
+  }
+  setBlacklistGuildStatus(userId, guildId, status, error = null) {
+    this._blGuildStatusUpsert.run({
+      userId,
+      guildId,
+      status,
+      error: error ? String(error).slice(0, 250) : null,
+      updatedAt: new Date().toISOString()
+    });
+  }
+  getBlacklistGuildStatuses(userId) { return this._blGuildStatusesByUser.all(userId); }
+  getAllBlacklistGuildStatuses() { return this._allBlGuildStatuses.all(); }
 
   // ==================== GUILD CONFIG ====================
   getGuildConfig(guildId) {
