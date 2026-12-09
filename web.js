@@ -320,24 +320,29 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     return inviteUrl;
   }
 
-  // Blacklist globale: DB + DM + ban su tutti i server dove l'utente è presente (come il bot)
+  // Blacklist globale: DB + DM + ban su tutti i server in cui il bot è presente
   async function blacklistAddFull(targetId, username, reason, mod) {
     storage.addToBlacklist(targetId, username, reason, mod.id, mod.name);
     await dmUser(targetId, { embeds: [makeEmbed('Aggiunto alla Blacklist Globale', `Sei stato aggiunto alla blacklist globale.\n**Motivo:** ${reason}`, 0x8B0000)] });
     let bannedIn = 0;
+    let alreadyBannedIn = 0;
+    let failedIn = 0;
     for (const guild of client.guilds.cache.values()) {
       try {
-        const member = await guild.members.fetch(targetId).catch(() => null);
-        if (!member) continue;
+        const existingBan = await guild.bans.fetch(targetId).catch(() => null);
+        if (existingBan) {
+          alreadyBannedIn++;
+          continue;
+        }
         await guild.members.ban(targetId, { reason: `[BLACKLIST GLOBALE] ${reason}` });
+        bannedIn++;
         await logMod(guild, {
           type: 'Blacklist Ban', title: 'Ban Globale (Blacklist)', targetId,
           target: `${username} (${targetId})`, moderator: mod.label, reason
         });
-        bannedIn++;
-      } catch (err) { log.err(`ban ${guild.name}`, err); }
+      } catch (err) { failedIn++; log.err(`ban ${guild.name}`, err); }
     }
-    return bannedIn;
+    return { bannedIn, alreadyBannedIn, failedIn };
   }
 
   // Rimozione dalla blacklist: DB + unban su tutti i server + DM (come il bot)
@@ -490,6 +495,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   const schemaBlacklistAdd = z.object({ userId: userIdSchema, username: z.string().min(1).max(64), reason: z.string().min(1).max(500) });
   const schemaBulkDelete = z.object({ ids: z.array(z.union([z.string(), z.number()])).min(1).max(500) });
   const schemaConfig = z.object({ autoroleId: z.string().regex(/^\d{17,20}$/).nullable().optional(), logChannelId: z.string().regex(/^\d{17,20}$/).nullable().optional() });
+  const schemaPrefix = z.object({ prefix: z.string().regex(/^[!$%&*+.,:;=?@^_~-]{1,3}$/, 'Usa da 1 a 3 caratteri di punteggiatura') });
   const schemaWelcome = z.object({ channelId: z.string().regex(/^\d{17,20}$/).nullable().optional(), message: z.string().max(2000).nullable().optional(), embedEnabled: z.boolean().optional() });
   const schemaCommandAdd = z.object({
     name: z.string().min(1).max(50).regex(/^[a-z0-9_-]+$/i),
@@ -594,7 +600,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       ]],
       ['global_blacklist', ['/api/blacklist', '/api/export/blacklist']],
       ['tickets', ['/tickets', '/api/tickets', '/api/ticketpanel']],
-      ['settings', ['/commands', '/config', '/api/commands', '/api/config', '/api/welcome']],
+      ['settings', ['/commands', '/config', '/prefix', '/api/commands', '/api/config', '/api/welcome', '/api/prefix']],
       ['analytics', ['/charts', '/top', '/staff-activity', '/api/charts', '/api/top', '/api/staff-activity']],
       ['communications', ['/messages', '/reminders', '/api/messages', '/api/reminders']],
       ['audit', ['/access-logs', '/api/access-logs', '/api/export/access-logs', '/api/export/full-backup']]
@@ -839,8 +845,8 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     if (data.userId === req.session.user.id) return res.status(400).json({ error: 'Non puoi mettere in blacklist te stesso' });
     try {
       if (storage.isBlacklisted(data.userId)) return res.status(409).json({ error: 'Già in blacklist' });
-      const bannedIn = await blacklistAddFull(data.userId, data.username, data.reason, dashActor(req));
-      res.json({ ok: true, bannedIn });
+      const result = await blacklistAddFull(data.userId, data.username, data.reason, dashActor(req));
+      res.json({ ok: true, ...result });
     } catch (e) { apiError(res, e); }
   });
   app.delete('/api/blacklist/:userId', actionLimiter, requireAuth, async (req, res) => {
@@ -1014,6 +1020,27 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
         else storage.clearLogChannel(guildId);
       }
       res.json({ ok: true });
+    } catch (e) { apiError(res, e); }
+  });
+
+  app.get('/api/prefix/guilds', requireAuth, async (req, res) => {
+    try {
+      const allowed = await allowedGuildIds(req.session.user.id, 'settings');
+      res.json([...allowed]
+        .map(id => client.guilds.cache.get(id))
+        .filter(Boolean)
+        .map(guild => ({ id: guild.id, name: guild.name, prefix: storage.getGuildConfig(guild.id).command_prefix || '-' }))
+        .sort((a, b) => a.name.localeCompare(b.name)));
+    } catch (e) { apiError(res, e); }
+  });
+  app.post('/api/prefix/:guildId', requireAuth, async (req, res) => {
+    if (!/^\d{17,20}$/.test(req.params.guildId)) return res.status(400).json({ error: 'ID server non valido' });
+    if (!(await assertGuildAccess(req, res, req.params.guildId))) return;
+    const data = parseOrFail(schemaPrefix, req.body || {}, res);
+    if (!data) return;
+    try {
+      storage.setCommandPrefix(req.params.guildId, data.prefix);
+      res.json({ ok: true, prefix: data.prefix });
     } catch (e) { apiError(res, e); }
   });
 
@@ -2082,6 +2109,7 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
   app.get('/tickets', requireAuth, pageHandler('tickets'));
   app.get('/commands', requireAuth, pageHandler('commands'));
   app.get('/config', requireAuth, pageHandler('config'));
+  app.get('/prefix', requireAuth, pageHandler('prefix'));
   app.get('/charts', requireAuth, pageHandler('charts'));
   app.get('/top', requireAuth, pageHandler('top'));
   app.get('/staff-activity', requireAuth, pageHandler('staffActivity'));
@@ -2141,6 +2169,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     tickets: 'Ticket',
     commands: 'Comandi',
     config: 'Configurazione',
+    prefix: 'Prefisso comandi',
     charts: 'Grafici',
     top: 'Classifiche',
     staffActivity: 'Attività staff',
@@ -2173,6 +2202,7 @@ function renderLayout(user, page, params = {}, security = {}) {
       { href: '/tickets', page: 'tickets', feature: 'tickets', icon: '🎫', label: 'Ticket' },
       { href: '/commands', page: 'commands', feature: 'settings', icon: '🔧', label: 'Comandi' },
       { href: '/config', page: 'config', feature: 'settings', icon: '⚙️', label: 'Config' },
+      { href: '/prefix', page: 'prefix', feature: 'settings', icon: '⌨️', label: 'Prefisso' },
       { href: '/reminders', page: 'reminders', feature: 'communications', icon: '⏰', label: 'Reminder' },
       { href: '/messages', page: 'messages', feature: 'communications', icon: '✉️', label: 'Messaggi' }
     ] },
@@ -2228,6 +2258,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     tickets: () => renderTicketsContent(),
     commands: () => renderCommandsContent(),
     config: () => renderConfigContent(),
+    prefix: () => renderPrefixContent(),
     charts: () => renderChartsContent(),
     top: () => renderTopContent(),
     staffActivity: () => renderStaffActivityContent(security),
@@ -2251,13 +2282,13 @@ function renderLayout(user, page, params = {}, security = {}) {
 <script>
   const dashboardTranslations = {
     it: {
-      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Ticket', 'nav.config': 'Config',
+      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Ticket', 'nav.config': 'Config', 'nav.prefix': 'Prefisso',
       'nav.charts': 'Grafici', 'nav.resources': 'Risorse', 'nav.top': 'Classifiche', 'nav.staffActivity': 'Attività staff', 'nav.search': 'Ricerca',
       'nav.notes': 'Note', 'nav.userActions': 'Gestione Utenti', 'nav.accesslogs': 'Accessi',
       'nav.commands': 'Comandi', 'nav.reminders': 'Reminder', 'nav.messages': 'Messaggi', 'nav.permissions': 'Permessi',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderazione', 'section.bot': 'Bot', 'section.admin': 'Amministrazione',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Note', 'page.tickets': 'Ticket',
-      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.charts': 'Grafici', 'page.top': 'Classifiche', 'page.staffActivity': 'Attività staff',
+      'page.commands': 'Comandi', 'page.config': 'Configurazione', 'page.prefix': 'Prefisso comandi', 'page.charts': 'Grafici', 'page.top': 'Classifiche', 'page.staffActivity': 'Attività staff',
       'page.user': 'Profilo utente', 'page.search': 'Ricerca', 'page.accesslogs': 'Log accessi', 'page.messages': 'Messaggi',
       'page.userActions': 'Gestione utenti', 'page.reminders': 'Reminder', 'page.permissions': 'Permessi dashboard', 'page.resources': 'Risorse',
       'ui.changeLanguage': 'Cambia lingua', 'ui.openTools': 'Apri tutti gli strumenti', 'ui.closeTools': 'Chiudi navigazione',
@@ -2326,13 +2357,13 @@ function renderLayout(user, page, params = {}, security = {}) {
       'status.operational': 'Operativo', 'status.updatedAt': 'Aggiornato alle'
     },
     en: {
-      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Tickets', 'nav.config': 'Settings',
+      'nav.dashboard': 'Home', 'nav.modlogs': 'Mod Logs', 'nav.tickets': 'Tickets', 'nav.config': 'Settings', 'nav.prefix': 'Prefix',
       'nav.charts': 'Analytics', 'nav.resources': 'Resources', 'nav.top': 'Leaderboards', 'nav.staffActivity': 'Staff Activity', 'nav.search': 'Search',
       'nav.notes': 'Notes', 'nav.userActions': 'User Tools', 'nav.accesslogs': 'Access Logs',
       'nav.commands': 'Commands', 'nav.reminders': 'Reminders', 'nav.messages': 'Messages', 'nav.permissions': 'Permissions',
       'section.workspace': 'Workspace', 'section.moderation': 'Moderation', 'section.bot': 'Bot', 'section.admin': 'Administration',
       'page.dashboard': 'Dashboard', 'page.modlogs': 'Mod Logs', 'page.notes': 'Notes', 'page.tickets': 'Tickets',
-      'page.commands': 'Commands', 'page.config': 'Settings', 'page.charts': 'Analytics', 'page.top': 'Leaderboards', 'page.staffActivity': 'Staff Activity',
+      'page.commands': 'Commands', 'page.config': 'Settings', 'page.prefix': 'Command prefix', 'page.charts': 'Analytics', 'page.top': 'Leaderboards', 'page.staffActivity': 'Staff Activity',
       'page.user': 'User profile', 'page.search': 'Search', 'page.accesslogs': 'Access logs', 'page.messages': 'Messages',
       'page.userActions': 'User tools', 'page.reminders': 'Reminders', 'page.permissions': 'Dashboard permissions', 'page.resources': 'Resources',
       'ui.changeLanguage': 'Change language', 'ui.openTools': 'Open all tools', 'ui.closeTools': 'Close navigation',
@@ -3304,7 +3335,7 @@ function renderDashboardContent(security = {}) {
     const res = await apiFetch('/api/blacklist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, username, reason }) });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      msg.innerHTML = '<span class="success">✅ Aggiunto (bannato in ' + esc(data.bannedIn || 0) + ' server)</span>';
+      msg.innerHTML = '<span class="success">✅ Aggiunto alla blacklist: ' + esc(data.bannedIn || 0) + ' ban eseguiti, ' + esc(data.alreadyBannedIn || 0) + ' già bannati, ' + esc(data.failedIn || 0) + ' non riusciti.</span>';
       document.getElementById('bl-userId').value = '';
       document.getElementById('bl-username').value = '';
       document.getElementById('bl-reason').value = '';
@@ -4607,6 +4638,70 @@ function renderConfigContent() {
     else { const d = await res.json().catch(() => ({})); alert('❌ ' + (d.error || 'Errore')); }
   }
   loadGuilds();
+  </script>`;
+}
+
+function renderPrefixContent() {
+  return `
+  <div class="section">
+    <h2>⌨️ Prefisso comandi</h2>
+    <p style="color:#888;font-size:13px;margin-bottom:14px;">Scegli il server e imposta il prefisso usato per i comandi testuali. I prefissi legacy <code>-</code> e <code>&amp;</code> restano attivi per compatibilità.</p>
+    <label for="prefix-guild-select">Server</label>
+    <select id="prefix-guild-select" onchange="loadGuildPrefix()"></select>
+    <div id="prefix-content"></div>
+  </div>
+
+  <script>
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  let prefixGuilds = [];
+
+  async function loadPrefixGuilds() {
+    const response = await apiFetch('/api/prefix/guilds');
+    const content = document.getElementById('prefix-content');
+    if (!response.ok) {
+      content.innerHTML = '<p class="error">Impossibile caricare i server autorizzati.</p>';
+      return;
+    }
+    prefixGuilds = await response.json();
+    const select = document.getElementById('prefix-guild-select');
+    select.innerHTML = prefixGuilds.map(guild => '<option value="' + esc(guild.id) + '">' + esc(guild.name) + '</option>').join('');
+    if (prefixGuilds.length) loadGuildPrefix();
+    else content.innerHTML = '<p class="muted">Nessun server con permesso di configurazione disponibile.</p>';
+  }
+
+  function loadGuildPrefix() {
+    const guild = prefixGuilds.find(item => item.id === document.getElementById('prefix-guild-select').value);
+    if (!guild) return;
+    document.getElementById('prefix-content').innerHTML = \`
+      <div class="config-block" style="margin-top:16px;">
+        <label for="command-prefix">Nuovo prefisso</label>
+        <input id="command-prefix" type="text" maxlength="3" value="\${esc(guild.prefix)}" autocomplete="off" spellcheck="false" aria-describedby="prefix-help">
+        <p id="prefix-help" style="color:#888;font-size:13px;">Da 1 a 3 caratteri di punteggiatura, ad esempio <code>!</code> o <code>!!</code>.</p>
+        <button onclick="saveGuildPrefix('\${esc(guild.id)}')">Salva prefisso</button>
+        <span id="prefix-msg" role="status" aria-live="polite"></span>
+      </div>
+    \`;
+  }
+
+  async function saveGuildPrefix(guildId) {
+    const prefix = document.getElementById('command-prefix').value;
+    const message = document.getElementById('prefix-msg');
+    const response = await apiFetch('/api/prefix/' + encodeURIComponent(guildId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefix })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      message.innerHTML = '<span class="error">' + esc(result.error || 'Salvataggio non riuscito') + '</span>';
+      return;
+    }
+    const guild = prefixGuilds.find(item => item.id === guildId);
+    if (guild) guild.prefix = result.prefix;
+    message.innerHTML = '<span class="success">✅ Prefisso salvato</span>';
+  }
+
+  loadPrefixGuilds();
   </script>`;
 }
 
