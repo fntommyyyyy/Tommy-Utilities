@@ -327,11 +327,17 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
     let bannedIn = 0;
     let alreadyBannedIn = 0;
     let failedIn = 0;
+    const failedServers = [];
     for (const guild of client.guilds.cache.values()) {
       try {
         const existingBan = await guild.bans.fetch(targetId).catch(() => null);
         if (existingBan) {
           alreadyBannedIn++;
+          continue;
+        }
+        if (!guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+          failedIn++;
+          failedServers.push({ guild: guild.name, reason: 'Il bot non ha il permesso Banna Membri' });
           continue;
         }
         await guild.members.ban(targetId, { reason: `[BLACKLIST GLOBALE] ${reason}` });
@@ -340,9 +346,21 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
           type: 'Blacklist Ban', title: 'Ban Globale (Blacklist)', targetId,
           target: `${username} (${targetId})`, moderator: mod.label, reason
         });
-      } catch (err) { failedIn++; log.err(`ban ${guild.name}`, err); }
+      } catch (err) {
+        failedIn++;
+        log.err(`ban ${guild.name}`, err);
+        const code = Number(err?.code || err?.rawError?.code);
+        const reason = code === 50013 || err?.status === 403
+          ? 'Permessi insufficienti: controlla Banna Membri'
+          : code === 50001
+            ? 'Accesso al server mancante'
+            : code === 10013
+              ? 'Utente Discord non trovato'
+              : `Errore Discord${code ? ` (${code})` : ''}`;
+        failedServers.push({ guild: guild.name, reason });
+      }
     }
-    return { bannedIn, alreadyBannedIn, failedIn };
+    return { bannedIn, alreadyBannedIn, failedIn, failedServers };
   }
 
   // Rimozione dalla blacklist: DB + unban su tutti i server + DM (come il bot)
@@ -3335,7 +3353,8 @@ function renderDashboardContent(security = {}) {
     const res = await apiFetch('/api/blacklist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId, username, reason }) });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      msg.innerHTML = '<span class="success">✅ Aggiunto alla blacklist: ' + esc(data.bannedIn || 0) + ' ban eseguiti, ' + esc(data.alreadyBannedIn || 0) + ' già bannati, ' + esc(data.failedIn || 0) + ' non riusciti.</span>';
+      const failures = (data.failedServers || []).map(item => esc(item.guild + ': ' + item.reason)).join('<br>');
+      msg.innerHTML = '<span class="success">✅ Aggiunto alla blacklist: ' + esc(data.bannedIn || 0) + ' ban eseguiti, ' + esc(data.alreadyBannedIn || 0) + ' già bannati, ' + esc(data.failedIn || 0) + ' non riusciti.</span>' + (failures ? '<br><span class="error">' + failures + '</span>' : '');
       document.getElementById('bl-userId').value = '';
       document.getElementById('bl-username').value = '';
       document.getElementById('bl-reason').value = '';
