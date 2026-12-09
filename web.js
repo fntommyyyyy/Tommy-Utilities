@@ -2375,7 +2375,7 @@ function renderLayout(user, page, params = {}, security = {}) {
     .filter(Boolean)
     .map(item => `<a href="${item.href}" class="${page === item.page ? 'active' : ''}" data-i18n="nav.${item.page}">${primaryNavLabels[item.page]}</a>`)
     .join('');
-  const quickToolPages = ['config', 'messages', 'permissions', 'tickets'];
+  const quickToolPages = ['config', 'botStatus', 'permissions', 'prefix'];
   const quickToolsNavigation = quickToolPages
     .map(navPage => navItems.find(item => item.page === navPage))
     .filter(Boolean)
