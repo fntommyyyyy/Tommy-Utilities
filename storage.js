@@ -62,6 +62,7 @@ class StorageService {
         guild_id TEXT PRIMARY KEY,
         autorole_id TEXT,
         log_channel_id TEXT,
+        command_prefix TEXT NOT NULL DEFAULT '-',
         updated_at TEXT NOT NULL
       );
 
@@ -224,6 +225,7 @@ class StorageService {
     this._ensureColumn('mod_logs', 'guild_id', 'TEXT');
     this._ensureColumn('ticket_transcripts', 'guild_id', 'TEXT');
     this._ensureColumn('public_resource_guild_overrides', 'invite_url', 'TEXT');
+    this._ensureColumn('guild_config', 'command_prefix', "TEXT NOT NULL DEFAULT '-'");
     try { this.db.exec('CREATE INDEX IF NOT EXISTS idx_mod_logs_guild ON mod_logs(guild_id)'); } catch {}
     try { this.db.exec('CREATE INDEX IF NOT EXISTS idx_tr_guild ON ticket_transcripts(guild_id)'); } catch {}
   }
@@ -274,11 +276,12 @@ class StorageService {
     // ===== GUILD CONFIG =====
     this._getConfig = this.db.prepare('SELECT * FROM guild_config WHERE guild_id = ?');
     this._upsertConfig = this.db.prepare(`
-      INSERT INTO guild_config (guild_id, autorole_id, log_channel_id, updated_at)
-      VALUES (@guildId, @autoroleId, @logChannelId, @updatedAt)
+      INSERT INTO guild_config (guild_id, autorole_id, log_channel_id, command_prefix, updated_at)
+      VALUES (@guildId, @autoroleId, @logChannelId, @commandPrefix, @updatedAt)
       ON CONFLICT(guild_id) DO UPDATE SET
         autorole_id = excluded.autorole_id,
         log_channel_id = excluded.log_channel_id,
+        command_prefix = excluded.command_prefix,
         updated_at = excluded.updated_at
     `);
 
@@ -495,23 +498,33 @@ class StorageService {
 
   // ==================== GUILD CONFIG ====================
   getGuildConfig(guildId) {
-    return this._getConfig.get(guildId) || { guild_id: guildId, autorole_id: null, log_channel_id: null };
+    return this._getConfig.get(guildId) || { guild_id: guildId, autorole_id: null, log_channel_id: null, command_prefix: '-' };
   }
   setAutorole(guildId, roleId) {
     const current = this.getGuildConfig(guildId);
-    this._upsertConfig.run({ guildId, autoroleId: roleId, logChannelId: current.log_channel_id, updatedAt: new Date().toISOString() });
+    this._upsertConfig.run({ guildId, autoroleId: roleId, logChannelId: current.log_channel_id, commandPrefix: current.command_prefix || '-', updatedAt: new Date().toISOString() });
   }
   clearAutorole(guildId) {
     const current = this.getGuildConfig(guildId);
-    this._upsertConfig.run({ guildId, autoroleId: null, logChannelId: current.log_channel_id, updatedAt: new Date().toISOString() });
+    this._upsertConfig.run({ guildId, autoroleId: null, logChannelId: current.log_channel_id, commandPrefix: current.command_prefix || '-', updatedAt: new Date().toISOString() });
   }
   setLogChannel(guildId, channelId) {
     const current = this.getGuildConfig(guildId);
-    this._upsertConfig.run({ guildId, autoroleId: current.autorole_id, logChannelId: channelId, updatedAt: new Date().toISOString() });
+    this._upsertConfig.run({ guildId, autoroleId: current.autorole_id, logChannelId: channelId, commandPrefix: current.command_prefix || '-', updatedAt: new Date().toISOString() });
   }
   clearLogChannel(guildId) {
     const current = this.getGuildConfig(guildId);
-    this._upsertConfig.run({ guildId, autoroleId: current.autorole_id, logChannelId: null, updatedAt: new Date().toISOString() });
+    this._upsertConfig.run({ guildId, autoroleId: current.autorole_id, logChannelId: null, commandPrefix: current.command_prefix || '-', updatedAt: new Date().toISOString() });
+  }
+  setCommandPrefix(guildId, prefix) {
+    const current = this.getGuildConfig(guildId);
+    this._upsertConfig.run({
+      guildId,
+      autoroleId: current.autorole_id,
+      logChannelId: current.log_channel_id,
+      commandPrefix: prefix,
+      updatedAt: new Date().toISOString()
+    });
   }
 
   // ==================== NOTES ====================
