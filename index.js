@@ -3151,17 +3151,25 @@ async function registerSlashCommands(clientId, token) {
       throw new Error(`Il bot non è presente nel server richiesto ${GUILD_ID}`);
     }
 
-    await rest.put(Routes.applicationCommands(clientId), { body: [] });
-    log.info('✅ Comandi globali cancellati');
+    await rest.put(Routes.applicationGuildCommands(clientId, GUILD_ID), { body: commandsData });
+    log.ok(`✅ ${commandsData.length} slash commands registrati nel server ${GUILD_ID}`);
+
+    try {
+      await rest.put(Routes.applicationCommands(clientId), { body: [] });
+      log.info('✅ Comandi globali cancellati');
+    } catch (err) {
+      log.warn(`Pulizia comandi globali non riuscita: ${err.message}`);
+    }
+
     for (const guild of client.guilds.cache.values()) {
       if (guild.id === GUILD_ID) continue;
-      await rest.put(Routes.applicationGuildCommands(clientId, guild.id), { body: [] });
-      log.info(`✅ Comandi slash rimossi da ${guild.name} (${guild.id})`);
+      try {
+        await rest.put(Routes.applicationGuildCommands(clientId, guild.id), { body: [] });
+        log.info(`✅ Comandi slash rimossi da ${guild.name} (${guild.id})`);
+      } catch (err) {
+        log.warn(`Pulizia comandi slash non riuscita da ${guild.name} (${guild.id}): ${err.message}`);
+      }
     }
-    await rest.put(Routes.applicationGuildCommands(clientId, GUILD_ID), { body: [] });
-    log.info(`✅ Comandi slash precedenti rimossi dal server ${GUILD_ID}`);
-    await rest.put(Routes.applicationGuildCommands(clientId, GUILD_ID), { body: commandsData });
-    log.ok(`✅ ${commandsData.length} slash commands registrati solo nella guild ${GUILD_ID} (istantaneo)`);
   } catch (err) {
     log.err('registerSlashCommands', err);
     if (err.rawError) log.err('Dettaglio API Discord:', JSON.stringify(err.rawError, null, 2));
