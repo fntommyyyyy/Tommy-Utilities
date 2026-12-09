@@ -961,25 +961,29 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
   const results = await Promise.allSettled(
     clientRef.guilds.cache.map(async (guild) => {
       try {
-        const member = await guild.members.fetch(targetUser.id).catch(() => null);
-        if (!member) return false;
+        const existingBan = await guild.bans.fetch(targetUser.id).catch(() => null);
+        if (existingBan) return 'already-banned';
         await guild.members.ban(targetUser.id, { reason: `[BLACKLIST GLOBALE] ${reason}` });
-        await ModLogModule.logUserAction(guild, {
-          type: 'Blacklist Ban',
-          title: 'Ban Globale (Blacklist)',
-          targetId: targetUser.id,
-          target: `${targetUser.username} (${targetUser.id})`,
-          moderator: `${moderator.username} (${moderator.id})`,
-          reason
-        });
-        return true;
+        try {
+          await ModLogModule.logUserAction(guild, {
+            type: 'Blacklist Ban',
+            title: 'Ban Globale (Blacklist)',
+            targetId: targetUser.id,
+            target: `${targetUser.username} (${targetUser.id})`,
+            moderator: `${moderator.username} (${moderator.id})`,
+            reason
+          });
+        } catch (err) { log.err(`blacklist mod log ${guild.name}`, err); }
+        return 'banned';
       } catch (err) {
         log.err(`ban ${guild.name}`, err);
         return false;
       }
     })
   );
-  const bannedCount = results.filter(r => r.status === 'fulfilled' && r.value === true).length;
+  const bannedCount = results.filter(r => r.status === 'fulfilled' && r.value === 'banned').length;
+  const alreadyBannedCount = results.filter(r => r.status === 'fulfilled' && r.value === 'already-banned').length;
+  const failedCount = results.filter(r => r.status === 'rejected' || r.value === false).length;
 
   return safeReplySource(source, {
     embeds: [EmbedManager.createEmbed({
@@ -989,6 +993,8 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
         { name: 'Utente', value: `${targetUser.username} (${targetUser.id})`, inline: true },
         { name: 'Moderatore', value: `${moderator.username}`, inline: true },
         { name: 'Server Bannati', value: `${bannedCount}`, inline: true },
+        { name: 'Già bannato', value: `${alreadyBannedCount}`, inline: true },
+        { name: 'Ban non riusciti', value: `${failedCount}`, inline: true },
         { name: 'Motivo', value: reason, inline: false }
       ],
       timestamp: true
@@ -1838,7 +1844,10 @@ const CommandLogic = {
 };
 
 async function executeDashboardPrefixCommand(guild, channel, member, content) {
-  const parsed = content.match(/^[-&]\s*([a-z0-9_-]+)/i);
+  const configuredPrefix = storage.getGuildConfig(guild.id).command_prefix || '-';
+  const prefixes = [...new Set([configuredPrefix, '-', '&'])];
+  const escapedPrefixes = prefixes.map(prefix => prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const parsed = content.match(new RegExp(`^(?:${escapedPrefixes.join('|')})\\s*([a-z0-9_-]+)`, 'i'));
   if (!parsed) return false;
   const commandName = parsed[1].toLowerCase();
   if (!BUILTIN_PREFIX_COMMANDS.has(commandName) && !storage.getCommand(commandName)) return false;
@@ -2037,7 +2046,8 @@ async function handlePrefixCommand(message) {
   if (message.author.bot) return;
   if (!message.guild) return;
 
-  const prefixes = ['-', '&'];
+  const configuredPrefix = storage.getGuildConfig(message.guild.id).command_prefix || '-';
+  const prefixes = [...new Set([configuredPrefix, '-', '&'])];
   const used = prefixes.find(p => message.content.startsWith(p));
   if (!used) return;
 
@@ -2121,7 +2131,12 @@ async function handlePrefixCommand(message) {
       case 'ban': {
         if (!args[0]) return message.reply(embedTextPayload('❌ Uso: `-ban <id o @utente> [motivo]`'));
         const r = await CommandLogic.ban(guild, member, args[0], args.slice(1).join(' ') || 'Nessun motivo');
-        return replyMethod({ ...r, title: 'Ban' });
+        const response = await replyMethod({ ...r, title: 'Ban' });
+        if (response?.deletable) {
+          const timer = setTimeout(() => response.delete().catch(err => log.warn(`Impossibile rimuovere conferma ban: ${err.message}`)), 10000);
+          timer.unref?.();
+        }
+        return response;
       }
       case 'unban': {
         if (!args[0]) return message.reply(embedTextPayload('❌ Uso: `-unban <id o @utente>`'));
@@ -2793,7 +2808,7 @@ async function handleSlashCommand(interaction) {
       const u = interaction.options.getUser('utente');
       const r = interaction.options.getString('motivo') || 'Nessun motivo';
       const res = await CommandLogic.ban(guild, member, u.id, r);
-      return interaction.reply({ embeds: [buildResultEmbed({ ...res, title: 'Ban' })], ephemeral: !res.success });
+      return interaction.reply({ embeds: [buildResultEmbed({ ...res, title: 'Ban' })], ephemeral: true });
     }
     case 'unban': {
       if (!member.permissions.has(PermissionsBitField.Flags.BanMembers))
