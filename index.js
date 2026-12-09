@@ -352,15 +352,15 @@ const ModLogModule = {
         '**Changes**',
         roleChangeSections || logData.memberChanges || 'Nessuna modifica.'
       ].join('\n');
+      const isBlacklistBan = logData.type === 'Blacklist Ban';
       const fields = isMemberUpdate ? [] : [
-        { name: 'Type', value: logData.type || 'N/A', inline: true },
+        !isBlacklistBan && { name: 'Type', value: logData.type || 'N/A', inline: true },
         logData.target && { name: 'Target', value: logData.target, inline: true },
         logData.moderator && { name: 'Moderator', value: logData.moderator, inline: true },
         logData.user && { name: 'User', value: logData.user, inline: true },
         logData.channel && { name: 'Channel', value: logData.channel, inline: true },
         logData.duration && { name: 'Duration', value: logData.duration, inline: true },
-        logData.reason && { name: 'Reason', value: logData.reason, inline: false },
-        { name: 'Date', value: new Date().toLocaleString('it-IT'), inline: false }
+        logData.reason && { name: 'Reason', value: logData.reason, inline: false }
       ].filter(Boolean);
 
       const embed = EmbedManager.createEmbed({
