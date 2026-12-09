@@ -962,7 +962,10 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
     clientRef.guilds.cache.map(async (guild) => {
       try {
         const existingBan = await guild.bans.fetch(targetUser.id).catch(() => null);
-        if (existingBan) return 'already-banned';
+        if (existingBan) return { status: 'already-banned' };
+        if (!guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+          return { status: 'failed', guild: guild.name, reason: 'Il bot non ha il permesso Banna Membri' };
+        }
         await guild.members.ban(targetUser.id, { reason: `[BLACKLIST GLOBALE] ${reason}` });
         try {
           await ModLogModule.logUserAction(guild, {
@@ -974,16 +977,27 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
             reason
           });
         } catch (err) { log.err(`blacklist mod log ${guild.name}`, err); }
-        return 'banned';
+        return { status: 'banned' };
       } catch (err) {
         log.err(`ban ${guild.name}`, err);
-        return false;
+        const code = Number(err?.code || err?.rawError?.code);
+        const reason = code === 50013 || err?.status === 403
+          ? 'Permessi insufficienti: controlla Banna Membri'
+          : code === 50001
+            ? 'Accesso al server mancante'
+            : code === 10013
+              ? 'Utente Discord non trovato'
+              : `Errore Discord${code ? ` (${code})` : ''}`;
+        return { status: 'failed', guild: guild.name, reason };
       }
     })
   );
-  const bannedCount = results.filter(r => r.status === 'fulfilled' && r.value === 'banned').length;
-  const alreadyBannedCount = results.filter(r => r.status === 'fulfilled' && r.value === 'already-banned').length;
-  const failedCount = results.filter(r => r.status === 'rejected' || r.value === false).length;
+  const outcomes = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+  const bannedCount = outcomes.filter(r => r.status === 'banned').length;
+  const alreadyBannedCount = outcomes.filter(r => r.status === 'already-banned').length;
+  const failedServers = outcomes.filter(r => r.status === 'failed');
+  const failedCount = failedServers.length;
+  const failureDetails = failedServers.map(item => `${item.guild}: ${item.reason}`).join('\n').slice(0, 1000);
 
   return safeReplySource(source, {
     embeds: [EmbedManager.createEmbed({
@@ -995,6 +1009,7 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
         { name: 'Server Bannati', value: `${bannedCount}`, inline: true },
         { name: 'Già bannato', value: `${alreadyBannedCount}`, inline: true },
         { name: 'Ban non riusciti', value: `${failedCount}`, inline: true },
+        ...(failureDetails ? [{ name: 'Dettagli errori', value: failureDetails, inline: false }] : []),
         { name: 'Motivo', value: reason, inline: false }
       ],
       timestamp: true
