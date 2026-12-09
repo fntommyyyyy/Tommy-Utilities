@@ -2075,12 +2075,24 @@ function createWebServer({ storage, client, log, botStartTime, buildTranscriptHt
       if (!user) return res.status(404).json({ error: 'Utente non trovato' });
       const allowed = await allowedGuildIds(req.session.user.id, 'moderation');
       const memberships = [];
+      const bans = [];
+      const banCheckErrors = [];
       for (const guild of client.guilds.cache.values()) {
         if (!allowed.has(guild.id)) continue;
         const member = await guild.members.fetch(userId).catch(() => null);
-        if (member) memberships.push({ guildId: guild.id, guildName: guild.name, joinedAt: member.joinedAt, roles: member.roles.cache.filter(r => r.name !== '@everyone').map(r => r.name) });
+        if (member) {
+          memberships.push({ guildId: guild.id, guildName: guild.name, joinedAt: member.joinedAt, roles: member.roles.cache.filter(r => r.name !== '@everyone').map(r => r.name) });
+          continue;
+        }
+        try {
+          await guild.bans.fetch(userId);
+          bans.push({ guildId: guild.id, guildName: guild.name });
+        } catch (e) {
+          const code = Number(e?.code || e?.rawError?.code);
+          if (code !== 10026) banCheckErrors.push({ guildId: guild.id, guildName: guild.name });
+        }
       }
-      res.json({ id: user.id, username: user.username, globalName: user.globalName, tag: user.tag, bot: user.bot, avatar: user.displayAvatarURL({ size: 128 }), createdAt: user.createdAt, memberships });
+      res.json({ id: user.id, username: user.username, globalName: user.globalName, tag: user.tag, bot: user.bot, avatar: user.displayAvatarURL({ size: 128 }), createdAt: user.createdAt, memberships, bans, banCheckErrors });
     } catch (e) { apiError(res, e, 'Errore lookup utente'); }
   });
 
@@ -5766,29 +5778,30 @@ function renderUserActionsContent(userId = '') {
     <h2>⚡ Azioni</h2>
     <label style="font-size:13px;color:#888;">Server</label>
     <select id="ua-guild" onchange="fillGuildOptions()"></select>
+    <p id="ua-guild-state" style="margin:5px 0 12px;color:#888;font-size:12px;" aria-live="polite"></p>
     <label style="font-size:13px;color:#888;">Motivo (opzionale)</label>
     <input id="ua-reason" placeholder="Motivo dell'azione" maxlength="512">
     <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
-      <button class="secondary" onclick="doAction('kick')">👢 Kick</button>
-      <button class="danger" onclick="doAction('ban')">🔨 Ban</button>
-      <button class="secondary" onclick="doAction('unban')">🔓 Unban</button>
-      <button class="secondary" onclick="doWarn()">⚠️ Warn</button>
+      <button id="ua-kick" class="secondary" onclick="doAction('kick')">👢 Kick</button>
+      <button id="ua-ban" class="danger" onclick="doAction('ban')">🔨 Ban</button>
+      <button id="ua-unban" class="secondary" onclick="doAction('unban')">🔓 Unban</button>
+      <button id="ua-warn" class="secondary" onclick="doWarn()">⚠️ Warn</button>
     </div>
     <div id="ua-result"></div>
 
     <h3 style="margin-top:22px;font-size:15px;color:#bbb;">Altre azioni</h3>
     <div class="form-row">
       <input id="ua-timeout" type="number" min="1" max="40320" placeholder="Timeout (minuti, max 40320)">
-      <button class="secondary" onclick="doTimeout()">⏱️ Timeout</button>
+      <button id="ua-timeout-btn" class="secondary" onclick="doTimeout()">⏱️ Timeout</button>
     </div>
     <div class="form-row">
       <select id="ua-role"></select>
-      <button class="secondary" onclick="doRole('add')">➕ Assegna ruolo</button>
-      <button class="secondary" onclick="doRole('remove')">➖ Rimuovi ruolo</button>
+      <button id="ua-role-add" class="secondary" onclick="doRole('add')">➕ Assegna ruolo</button>
+      <button id="ua-role-remove" class="secondary" onclick="doRole('remove')">➖ Rimuovi ruolo</button>
     </div>
     <div class="form-row">
       <select id="ua-invite-channel"></select>
-      <button class="secondary" onclick="doInvite()">📨 Invita</button>
+      <button id="ua-invite-btn" class="secondary" onclick="doInvite()">📨 Invita</button>
     </div>
     <textarea id="ua-note" rows="2" maxlength="1000" placeholder="Nota staff (2-1000 caratteri)"></textarea>
     <button class="secondary" onclick="doNote()">📝 Aggiungi nota</button>
@@ -5808,12 +5821,25 @@ function renderUserActionsContent(userId = '') {
   function fillGuildOptions() {
     const guildId = document.getElementById('ua-guild').value;
     const g = uaGuilds.find(x => x.id === guildId);
+    const isMember = !!currentUser && currentUser.memberships.some(m => m.guildId === guildId);
+    const isBanned = !!currentUser && currentUser.bans.some(b => b.guildId === guildId);
     document.getElementById('ua-role').innerHTML = (g && g.roles.length)
       ? g.roles.map(r => '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>').join('')
       : '<option value="">Nessun ruolo</option>';
     document.getElementById('ua-invite-channel').innerHTML = (g && g.channels.length)
       ? g.channels.map(c => '<option value="' + esc(c.id) + '">#' + esc(c.name) + '</option>').join('')
       : '<option value="">Nessun canale</option>';
+    document.getElementById('ua-guild-state').textContent = !guildId
+      ? 'Nessun server selezionabile.'
+      : isBanned && !isMember
+        ? 'Utente bannato: puoi rimuovere il ban. Le azioni per i membri non sono disponibili.'
+        : isMember
+          ? 'Utente presente nel server.'
+          : 'Ban non rilevato per questo utente nel server selezionato.';
+    ['ua-kick', 'ua-warn', 'ua-timeout-btn', 'ua-role', 'ua-role-add', 'ua-role-remove', 'ua-invite-channel', 'ua-invite-btn']
+      .forEach(id => { document.getElementById(id).disabled = !isMember; });
+    document.getElementById('ua-ban').disabled = isBanned;
+    document.getElementById('ua-unban').disabled = !isBanned;
   }
 
   async function lookupUser() {
@@ -5825,6 +5851,9 @@ function renderUserActionsContent(userId = '') {
     const res = await apiFetch('/api/user-lookup/' + encodeURIComponent(userId));
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { info.innerHTML = '<span class="error">❌ ' + esc(data.error || 'Errore') + '</span>'; actions.style.display = 'none'; return; }
+    data.memberships = Array.isArray(data.memberships) ? data.memberships : [];
+    data.bans = Array.isArray(data.bans) ? data.bans : [];
+    data.banCheckErrors = Array.isArray(data.banCheckErrors) ? data.banCheckErrors : [];
     currentUser = data;
 
     info.innerHTML =
@@ -5832,12 +5861,24 @@ function renderUserActionsContent(userId = '') {
       '<img src="' + esc(data.avatar) + '" style="width:64px;height:64px;border-radius:50%;">' +
       '<div><b>' + esc(data.tag) + '</b><br><small style="color:#666;">' + esc(data.id) + (data.bot ? ' • BOT' : '') + '</small></div>' +
       '</div>' +
-      '<p style="margin-top:12px;color:#888;font-size:13px;">Server in comune: ' + esc(data.memberships.length) + '</p>';
+      '<p style="margin-top:12px;color:#888;font-size:13px;">Server in comune: ' + esc(data.memberships.length) + '</p>' +
+      '<p style="margin:4px 0;color:' + (data.bans.length ? '#ff9ba5' : '#888') + ';font-size:13px;">' +
+      (data.bans.length
+        ? 'Bannato in ' + esc(data.bans.length) + ' server: ' + esc(data.bans.map(g => g.guildName).join(', '))
+        : 'Nessun ban rilevato nei server accessibili.') +
+      (data.banCheckErrors.length ? '<br>Stato ban non verificabile in ' + esc(data.banCheckErrors.length) + ' server.' : '') +
+      '</p>';
 
     const sel = document.getElementById('ua-guild');
-    sel.innerHTML = data.memberships.map(m =>
+    const guildOptions = [
+      ...data.memberships.map(m =>
       '<option value="' + esc(m.guildId) + '">' + esc(m.guildName) + ' (ruoli: ' + esc(m.roles.join(', ')) + ')</option>'
-    ).join('') || '<option value="">Nessun server</option>';
+      ),
+      ...data.bans.filter(b => !data.memberships.some(m => m.guildId === b.guildId)).map(b =>
+        '<option value="' + esc(b.guildId) + '">' + esc(b.guildName) + ' (bannato)</option>'
+      )
+    ];
+    sel.innerHTML = guildOptions.join('') || '<option value="">Nessun server</option>';
     fillGuildOptions();
 
     actions.style.display = 'block';
