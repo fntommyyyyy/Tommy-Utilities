@@ -958,15 +958,25 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
     });
   } catch {}
 
+  const saveBlacklistGuildStatus = (guild, status, error = null) => {
+    try { storage.setBlacklistGuildStatus(targetUser.id, guild.id, status, error); }
+    catch (err) { log.err(`salvataggio stato blacklist ${guild.name}`, err); }
+  };
   const results = await Promise.allSettled(
     clientRef.guilds.cache.map(async (guild) => {
       try {
         const existingBan = await guild.bans.fetch(targetUser.id).catch(() => null);
-        if (existingBan) return { status: 'already-banned' };
+        if (existingBan) {
+          saveBlacklistGuildStatus(guild, 'already_banned');
+          return { status: 'already-banned' };
+        }
         if (!guild.members.me?.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-          return { status: 'failed', guild: guild.name, reason: 'Il bot non ha il permesso Banna Membri' };
+          const error = 'Il bot non ha il permesso Banna Membri';
+          saveBlacklistGuildStatus(guild, 'failed', error);
+          return { status: 'failed', guild: guild.name, reason: error };
         }
         await guild.members.ban(targetUser.id, { reason: `[BLACKLIST GLOBALE] ${reason}` });
+        saveBlacklistGuildStatus(guild, 'banned');
         try {
           await ModLogModule.logUserAction(guild, {
             type: 'Blacklist Ban',
@@ -988,6 +998,7 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
             : code === 10013
               ? 'Utente Discord non trovato'
               : `Errore Discord${code ? ` (${code})` : ''}`;
+        saveBlacklistGuildStatus(guild, 'failed', reason);
         return { status: 'failed', guild: guild.name, reason };
       }
     })
