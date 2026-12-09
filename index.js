@@ -330,10 +330,10 @@ async function buildTranscriptHtml(channel) {
 
 // ==================== MOD LOG ====================
 const ModLogModule = {
-  async logUserAction(guild, logData = {}) {
+  async logUserAction(guild, logData = {}, { suppressMessage = false } = {}) {
     storage.saveLog({ ...logData, guildId: logData.guildId || guild?.id || null });
     try {
-      if (!guild) return;
+      if (!guild || suppressMessage) return;
       const config = storage.getGuildConfig(guild.id);
       const channelId = config.log_channel_id || MOD_LOG_CHANNEL_ID;
       const ch = guild.channels.cache.get(channelId);
@@ -978,6 +978,8 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
         await guild.members.ban(targetUser.id, { reason: `[BLACKLIST GLOBALE] ${reason}` });
         saveBlacklistGuildStatus(guild, 'banned');
         try {
+          const sourceChannelId = source.channelId || source.channel?.id;
+          const logChannelId = storage.getGuildConfig(guild.id).log_channel_id || MOD_LOG_CHANNEL_ID;
           await ModLogModule.logUserAction(guild, {
             type: 'Blacklist Ban',
             title: 'Ban Globale (Blacklist)',
@@ -985,6 +987,8 @@ async function addBlacklist(source, targetUser, reason, moderator, isSlash) {
             target: `${targetUser.username} (${targetUser.id})`,
             moderator: `${moderator.username} (${moderator.id})`,
             reason
+          }, {
+            suppressMessage: guild.id === source.guild?.id && sourceChannelId === logChannelId
           });
         } catch (err) { log.err(`blacklist mod log ${guild.name}`, err); }
         return { status: 'banned' };
