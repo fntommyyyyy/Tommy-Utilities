@@ -3092,6 +3092,9 @@ client.once(Events.ClientReady, () => {
   log.ok(`Bot online come ${client.user.tag}`);
   log.info(`Slash commands preparati: ${slashCommands.length}`);
   log.info(`Prefix: - & (es. -help, -ticket, -warn @user)`);
+  registerSlashCommands(client.user.id, TOKEN).catch(err => {
+    log.err('❌ Registrazione comandi fallita (ma il bot è online)', err);
+  });
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -3175,14 +3178,9 @@ let webServer = null;
     log.ok('✅ Bot online');
 
     webServer = createWebServer({
-  storage, client, log, botStartTime, buildTranscriptHtml,
-  modLog: (guild, data) => ModLogModule.logUserAction(guild, data),
-  executeDashboardCommand: executeDashboardPrefixCommand
-});
-
-
-    registerSlashCommands(CLIENT_ID, TOKEN).catch(err => {
-      log.err('❌ Registrazione comandi fallita (ma il bot è online)', err);
+      storage, client, log, botStartTime, buildTranscriptHtml,
+      modLog: (guild, data) => ModLogModule.logUserAction(guild, data),
+      executeDashboardCommand: executeDashboardPrefixCommand
     });
   } catch (err) {
     log.err('❌ Login fallito', err);
